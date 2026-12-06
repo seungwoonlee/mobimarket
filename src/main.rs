@@ -13,7 +13,7 @@ use config::{get_db_path, APP_VERSION, DEFAULT_COLLECT_INTERVAL_SECS};
 use gui::MobiMarketApp;
 use std::sync::Arc;
 use store::Database;
-use tracing::{info, Level};
+use tracing::{info, warn, Level};
 use tracing_subscriber::FmtSubscriber;
 
 fn main() -> Result<(), eframe::Error> {
@@ -34,10 +34,22 @@ fn main() -> Result<(), eframe::Error> {
     // Tokio 런타임 진입 가드 (block_in_place 및 spawn 지원)
     let _guard = rt.enter();
 
-    // 2. SQLite 데이터베이스 초기화
+    // 2. SQLite 데이터베이스 초기화 및 빈 DB일 경우 내장 기본 시세/레시피 시드 적재
     let db_path = get_db_path();
     info!("데이터베이스 경로: {:?}", db_path);
     let db = Database::new(&db_path).expect("데이터베이스 초기화 실패");
+    match db.seed_bundled_data_if_empty() {
+        Ok((rec_cnt, snap_cnt)) if rec_cnt > 0 || snap_cnt > 0 => {
+            info!(
+                "내장 초기 데이터 적재 완료: 레시피 {}건, 시세 스냅샷 {}건",
+                rec_cnt, snap_cnt
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!("내장 초기 데이터 적재 중 오류 (무시하고 계속 진행): {}", e);
+        }
+    }
 
     // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 300초 = 5분)
     let cli = Arc::new(CliClient::new());
