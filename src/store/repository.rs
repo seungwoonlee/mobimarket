@@ -26,6 +26,34 @@ pub struct RecipeRecord {
     pub updated_at: String,
 }
 
+const BUNDLED_SEED_JSON: &str = include_str!("../../data/bundled_seed.json");
+
+#[derive(Deserialize)]
+struct BundledSeedPayload {
+    recipes: Vec<BundledRecipe>,
+    snapshots: Vec<BundledSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct BundledSnapshot(
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    i64,
+    i64,
+    String,
+);
+
+#[derive(Deserialize)]
+struct BundledRecipe {
+    display_name: String,
+    produced_per_craft: i64,
+    success_rate: f64,
+    critical_success_rate: f64,
+    ingredients_json: String,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -187,6 +215,88 @@ impl Database {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// 배포 바이너리에 내장된 초기 레시피(개인 보유량 제거됨) 및 공개 시세 히스토리 시드 적재
+    /// - 이미 레시피 또는 시세 스냅샷이 존재하는 DB에는 아무것도 덮어쓰지 않음 (100% 멱등성)
+    /// - 둘 다 존재할 경우 대용량 JSON 파싱 자체를 생략(Lazy Deserialization)
+    pub fn seed_bundled_data_if_empty(&self) -> Result<(usize, usize)> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let recipe_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM recipes", [], |r| r.get(0))?;
+        let snap_cnt: i64 =
+            conn.query_row("SELECT COUNT(*) FROM market_snapshots", [], |r| r.get(0))?;
+
+        let need_recipes = recipe_cnt == 0;
+        let need_snapshots = snap_cnt == 0;
+        if !need_recipes && !need_snapshots {
+            return Ok((0, 0));
+        }
+
+        let payload: BundledSeedPayload = serde_json::from_str(BUNDLED_SEED_JSON)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+        let now_local = local_now_str();
+        let tx = conn.transaction()?;
+        let mut inserted_recipes = 0usize;
+        let mut inserted_snapshots = 0usize;
+
+        if need_recipes {
+            let mut stmt_rec = tx.prepare_cached(
+                r#"
+                INSERT OR IGNORE INTO recipes
+                    (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+            )?;
+            let mut stmt_mon = tx.prepare_cached(
+                "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
+            )?;
+
+            for r in &payload.recipes {
+                inserted_recipes += stmt_rec.execute(params![
+                    r.display_name,
+                    r.produced_per_craft,
+                    r.success_rate,
+                    r.critical_success_rate,
+                    r.ingredients_json,
+                    &now_local,
+                ])?;
+                if let Ok(ings) =
+                    serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(&r.ingredients_json)
+                {
+                    for ing in ings {
+                        let _ = stmt_mon.execute(params![ing.display_name, &now_local])?;
+                    }
+                }
+            }
+        }
+
+        if need_snapshots {
+            let mut stmt_snap = tx.prepare_cached(
+                r#"
+                INSERT INTO market_snapshots
+                    (item_name, rarity, star, season, min_unit_price, in_stock, scraped_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+            )?;
+
+            for BundledSnapshot(item_name, rarity, star, season, min_price, in_stock, scraped_at) in
+                &payload.snapshots
+            {
+                inserted_snapshots += stmt_snap.execute(params![
+                    item_name,
+                    rarity,
+                    star,
+                    season,
+                    min_price,
+                    in_stock,
+                    scraped_at,
+                ])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok((inserted_recipes, inserted_snapshots))
     }
 
     /// 동기 rusqlite 작업을 Tokio blocking 스레드 풀로 오프로딩하는 공용 헬퍼

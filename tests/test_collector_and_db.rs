@@ -72,3 +72,47 @@ async fn test_database_cleans_stale_default_seeds_preserves_user_items() {
     assert!(!items.contains(&"단단한 무쇠괴".to_string()));
     assert!(items.contains(&"사용자커스텀품목".to_string()));
 }
+
+#[tokio::test]
+async fn test_bundled_seed_injection_sanitized_and_idempotent() {
+    let dir = tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test_bundled_seed.db")).unwrap();
+
+    // 1. 최초 빈 DB에 내장 시드 적재
+    let (rec_cnt, snap_cnt) = db.seed_bundled_data_if_empty().unwrap();
+    assert!(rec_cnt >= 70, "내장 레시피 적재 건수 확인: {}", rec_cnt);
+    assert!(snap_cnt >= 8000, "내장 스냅샷 적재 건수 확인: {}", snap_cnt);
+
+    // 2. 개인정보(favorites 및 ingredients 내 Owned 수량) 완전 제거 검증
+    let favs = db.get_all_favorites().await.unwrap();
+    assert!(favs.is_empty(), "내장 시드에는 개인 찜 목록이 없어야 함");
+
+    let recipes = db.get_recipes(None).await.unwrap();
+    assert_eq!(recipes.len(), rec_cnt);
+    for rec in &recipes {
+        let ings: Vec<mobi_market::cli::CraftIngredient> =
+            serde_json::from_str(&rec.ingredients_json).unwrap();
+        for ing in ings {
+            assert_eq!(
+                ing.owned, 0,
+                "레시피 {} 재료 {}의 개인 보유량(Owned)이 0이 아님!",
+                rec.display_name, ing.display_name
+            );
+        }
+    }
+
+    // 3. 시세 맵 정상 조회 및 2회차 호출 멱등성(0, 0) 검증
+    let price_map = db.get_all_latest_price_map().await.unwrap();
+    assert!(!price_map.is_empty());
+    let (rec_cnt2, snap_cnt2) = db.seed_bundled_data_if_empty().unwrap();
+    assert_eq!((rec_cnt2, snap_cnt2), (0, 0));
+
+    // 4. 이미 데이터가 존재하는 DB에는 덮어쓰지 않음 검증
+    let db_existing = Database::new(&dir.path().join("test_existing.db")).unwrap();
+    db_existing
+        .insert_snapshot("커스텀품목", None, None, None, 1234, true)
+        .await
+        .unwrap();
+    let (_, snap_existing) = db_existing.seed_bundled_data_if_empty().unwrap();
+    assert_eq!(snap_existing, 0);
+}
