@@ -78,8 +78,9 @@ async fn test_craft_calculator_savings() {
         .calculate("해연의 가죽 갑옷 장갑ZZ", 1, &owned, true, true, false)
         .await
         .unwrap();
-    assert_eq!(res_succ.total_material_cost, 1738);
-    assert_eq!(res_succ.user_inventory_gap_cost, 1482);
+    // 금액은 소수 기대값 기준: 128x4.444=569 + 122x8.889=1,084. 개수 표시만 올림
+    assert_eq!(res_succ.total_material_cost, 1653);
+    assert_eq!(res_succ.user_inventory_gap_cost, 1397);
     assert_eq!(res_succ.ingredients[0].expected_required, 5);
     assert_eq!(res_succ.ingredients[0].shortage_count, 3);
     assert_eq!(res_succ.ingredients[1].expected_required, 9);
@@ -156,7 +157,8 @@ async fn test_craft_calculator_produced_per_craft_and_number_formatting() {
     // produced_per_craft=2, crit=10% -> expected_yield=2.1 -> attempts=2/2.1=0.95238...
     assert_eq!(res.produced_quantity, 2);
     assert!(res.expected_attempts < 1.0);
-    assert_eq!(res.net_profit, Some((200.0_f64 * 0.90).round() as i64 - 40));
+    assert_eq!(res.net_profit, Some((200.0_f64 * 0.90).round() as i64 - 38));
+    assert_eq!(res.ingredients[0].expected_required, 4);
 
     // 숫자 포맷터 음수/양수/i64::MIN 안전성 검증
     assert_eq!(format_number(-100), "-100");
