@@ -4,7 +4,7 @@ pub use material_profit::{MaterialProfitCalculator, MaterialProfitRow};
 
 use crate::cli::models::OwnedItem;
 use crate::cli::CraftIngredient;
-use crate::config::{format_number, is_zero_cost_material, MARKET_FEE_RATE};
+use crate::config::{alt_zz_name, format_number, is_zero_cost_material, MARKET_FEE_RATE};
 use crate::store::{Database, RecipeRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -86,14 +86,10 @@ pub struct CraftCalculator {
 }
 
 fn lookup_price(prices: &HashMap<String, i64>, name: &str) -> Option<i64> {
-    if let Some(&p) = prices.get(name) {
-        return Some(p);
-    }
-    if name.ends_with("ZZ") {
-        prices.get(name.trim_end_matches("ZZ")).copied()
-    } else {
-        prices.get(&format!("{}ZZ", name)).copied()
-    }
+    prices
+        .get(name)
+        .or_else(|| prices.get(&alt_zz_name(name)))
+        .copied()
 }
 
 fn calc_sell_net(gross: i64) -> i64 {

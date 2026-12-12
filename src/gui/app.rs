@@ -5,6 +5,7 @@ use crate::cli::models::{MarketRow, OwnedItem};
 use crate::cli::CliClient;
 use crate::collector::Collector;
 use crate::config::{
+    alt_zz_name,
     format_number, format_signed_number, get_equipment_slot, is_job_equipment, normalize_search_text,
     EquipmentSlot, APP_VERSION, GROUP_BAGS, GROUP_BOXES, GROUP_HIGH_VALUE, GROUP_MAGIC_STONES,
     GROUP_SOUL_STONES,
@@ -566,17 +567,10 @@ impl MobiMarketApp {
                     seen_names.insert(loc_name.clone());
                     let cached_price = latest_prices_snap
                         .get(&loc_name)
-                        .or_else(|| {
-                            if loc_name.ends_with("ZZ") {
-                                latest_prices_snap.get(loc_name.trim_end_matches("ZZ"))
-                            } else {
-                                latest_prices_snap.get(&format!("{}ZZ", loc_name))
-                            }
-                        })
+                        .or_else(|| latest_prices_snap.get(&alt_zz_name(&loc_name)))
                         .cloned();
                     let is_fav = favorites_snap.contains(&loc_name)
-                        || favorites_snap.contains(&format!("{}ZZ", loc_name))
-                        || favorites_snap.contains(loc_name.trim_end_matches("ZZ"));
+                        || favorites_snap.contains(&alt_zz_name(&loc_name));
 
                     final_rows.push(MarketRow {
                         display_name: loc_name,
@@ -724,9 +718,7 @@ impl MobiMarketApp {
 
     /// 관심 장비/아이템 찜(Favorites) 여부 확인 (ZZ 접미사 양방향 대응)
     pub fn is_favorite(&self, item_name: &str) -> bool {
-        self.favorites.contains(item_name)
-            || self.favorites.contains(&format!("{}ZZ", item_name))
-            || self.favorites.contains(item_name.trim_end_matches("ZZ"))
+        self.favorites.contains(item_name) || self.favorites.contains(&alt_zz_name(item_name))
     }
 
     /// 관심 장비/아이템 찜(Favorites) 토글 (메모리 즉시 반영 + DB 비동기 저장)
@@ -737,12 +729,11 @@ impl MobiMarketApp {
 
         if is_fav {
             self.favorites.remove(&name);
-            self.favorites.remove(&format!("{}ZZ", name));
-            self.favorites.remove(name.trim_end_matches("ZZ"));
+            let alt = alt_zz_name(&name);
+            self.favorites.remove(&alt);
             tokio::spawn(async move {
                 let _ = db.remove_favorite(&name).await;
-                let _ = db.remove_favorite(&format!("{}ZZ", name)).await;
-                let _ = db.remove_favorite(name.trim_end_matches("ZZ")).await;
+                let _ = db.remove_favorite(&alt).await;
             });
         } else {
             self.favorites.insert(name.clone());
@@ -817,56 +808,25 @@ impl MobiMarketApp {
         if let Some(p) = self.latest_prices.get(name) {
             return Some(*p);
         }
-        if name.ends_with("ZZ") {
-            let alt = name.trim_end_matches("ZZ");
-            if let Some(p) = self.latest_prices.get(alt) {
-                return Some(*p);
-            }
-        } else {
-            let alt = format!("{}ZZ", name);
-            if let Some(p) = self.latest_prices.get(&alt) {
-                return Some(*p);
-            }
-        }
-        None
+        self.latest_prices.get(&alt_zz_name(name)).copied()
     }
 
     /// 조회 기간(period_days)에 맞춰 필터링된 스냅샷 반환 (ZZ 양방향 호환, 0은 전체 기간)
-    fn get_filtered_snapshots<'a>(&'a self, item_name: &str) -> Vec<&'a SnapshotRecord> {
-        let snaps = if let Some(s) = self.snapshots_cache.get(item_name) {
-            s
-        } else if item_name.ends_with("ZZ") {
-            let alt = item_name.trim_end_matches("ZZ");
-            match self.snapshots_cache.get(alt) {
-                Some(s) => s,
-                None => return Vec::new(),
-            }
-        } else {
-            let alt = format!("{}ZZ", item_name);
-            match self.snapshots_cache.get(&alt) {
-                Some(s) => s,
-                None => return Vec::new(),
-            }
+    fn get_filtered_snapshots(&self, item_name: &str) -> &[SnapshotRecord] {
+        let Some(snaps) = self
+            .snapshots_cache
+            .get(item_name)
+            .or_else(|| self.snapshots_cache.get(&alt_zz_name(item_name)))
+        else {
+            return &[];
         };
 
         if self.period_days == 0 {
-            return snaps.iter().collect();
+            return snaps;
         }
 
-        let now = chrono::Local::now().naive_local();
-        let max_age_secs = (self.period_days as i64) * 86400;
-
-        snaps
-            .iter()
-            .filter(|s| {
-                if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(&s.scraped_at, "%Y-%m-%d %H:%M:%S") {
-                    let diff = (now - parsed).num_seconds();
-                    diff <= max_age_secs
-                } else {
-                    true
-                }
-            })
-            .collect()
+        let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(self.period_days as i64);
+        snapshots_since(snaps, &cutoff.format("%Y-%m-%d %H:%M:%S").to_string())
     }
 
     /// 기간 내 (기간 최저가, 기간 최고가) 계산
@@ -2920,9 +2880,7 @@ impl MobiMarketApp {
 
                     // 레시피 존재 여부 (ZZ 양방향 호환)
                     let has_recipe = self.all_recipes.iter().any(|r| {
-                        r.display_name == *name
-                            || r.display_name == format!("{}ZZ", name)
-                            || r.display_name == name.trim_end_matches("ZZ")
+                        r.display_name == *name || r.display_name == alt_zz_name(name)
                     });
 
                     rows.push(FavRow {
@@ -3056,9 +3014,7 @@ impl MobiMarketApp {
                 // 제작비 계산기로 이동 처리
                 if let Some(jump_name) = recipe_to_jump {
                     let matched_recipe = self.all_recipes.iter().find(|r| {
-                        r.display_name == jump_name
-                            || r.display_name == format!("{}ZZ", jump_name)
-                            || r.display_name == jump_name.trim_end_matches("ZZ")
+                        r.display_name == jump_name || r.display_name == alt_zz_name(&jump_name)
                     }).cloned();
 
                     if let Some(rec) = matched_recipe {
@@ -3516,6 +3472,11 @@ fn compute_market_columns(base_x: f32, available_w: f32) -> (f32, f32, f32, f32)
     (col_cur, col_min, col_max, del_left)
 }
 
+/// 시간순 정렬된 스냅샷에서 cutoff 이후 구간만 반환. 시각 형식이 고정폭이라 문자열 비교로 충분하다
+fn snapshots_since<'a>(snaps: &'a [SnapshotRecord], cutoff: &str) -> &'a [SnapshotRecord] {
+    &snaps[snaps.partition_point(|s| s.scraped_at.as_str() < cutoff)..]
+}
+
 /// 스냅샷 시각 문자열("%Y-%m-%d %H:%M:%S")을 차트 X축 타임스탬프(초)로 변환
 fn snapshot_to_plot_x(snap: &SnapshotRecord, fallback_idx: usize) -> f64 {
     chrono::NaiveDateTime::parse_from_str(&snap.scraped_at, "%Y-%m-%d %H:%M:%S")
@@ -3536,5 +3497,27 @@ mod tests {
         assert_eq!(gate.finish(), Some(true), "재시도 팝업 플래그 유지");
         assert!(gate.begin(true));
         assert_eq!(gate.finish(), None);
+    }
+
+    #[test]
+    fn snapshots_since_keeps_rows_at_or_after_cutoff() {
+        let snap = |id, at: &str| SnapshotRecord {
+            id,
+            item_name: "x".into(),
+            rarity: None,
+            star: None,
+            season: None,
+            min_unit_price: 1,
+            in_stock: true,
+            scraped_at: at.into(),
+        };
+        let snaps = vec![
+            snap(1, "2026-12-01 09:59:59"),
+            snap(2, "2026-12-01 10:00:00"),
+            snap(3, "2026-12-02 00:00:00"),
+        ];
+        let ids: Vec<i64> = snapshots_since(&snaps, "2026-12-01 10:00:00").iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![2, 3]);
+        assert!(snapshots_since(&snaps, "2027-01-01 00:00:00").is_empty());
     }
 }

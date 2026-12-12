@@ -1,3 +1,4 @@
+use crate::config::alt_zz_name;
 use rusqlite::{params, Connection, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -61,14 +62,6 @@ pub struct Database {
 
 fn local_now_str() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-fn alt_zz_name(item_name: &str) -> String {
-    if item_name.ends_with("ZZ") {
-        item_name.trim_end_matches("ZZ").to_string()
-    } else {
-        format!("{}ZZ", item_name)
-    }
 }
 
 impl Database {
