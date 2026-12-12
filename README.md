@@ -157,6 +157,8 @@
 - OS: Windows 10 / 11 (64-bit)
 - Rust 1.87+ (직접 소스 코드를 빌드할 경우)
 
+게임이 기본 경로(`C:\Nexon\MabinogiMobile`)가 아닌 곳에 설치되어 있으면 환경변수 `MOBIMARKET_CLI_PATH`에 `MabinogiMobile_CLI.exe`의 전체 경로를 지정하세요.
+
 ### 로컬 빌드 방법
 ```powershell
 # 1. 저장소 복제

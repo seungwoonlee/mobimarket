@@ -39,7 +39,7 @@ pub struct CliClient {
 impl CliClient {
     pub fn new() -> Self {
         Self {
-            cli_path: CLI_PATH.to_string(),
+            cli_path: std::env::var("MOBIMARKET_CLI_PATH").unwrap_or_else(|_| CLI_PATH.to_string()),
         }
     }
 

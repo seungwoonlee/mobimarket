@@ -4,7 +4,7 @@ pub use material_profit::{MaterialProfitCalculator, MaterialProfitRow};
 
 use crate::cli::models::OwnedItem;
 use crate::cli::CraftIngredient;
-use crate::config::{format_number, is_zero_cost_material, MARKET_FEE_RATE};
+use crate::config::{alt_zz_name, format_number, is_zero_cost_material, MARKET_FEE_RATE};
 use crate::store::{Database, RecipeRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -86,14 +86,10 @@ pub struct CraftCalculator {
 }
 
 fn lookup_price(prices: &HashMap<String, i64>, name: &str) -> Option<i64> {
-    if let Some(&p) = prices.get(name) {
-        return Some(p);
-    }
-    if name.ends_with("ZZ") {
-        prices.get(name.trim_end_matches("ZZ")).copied()
-    } else {
-        prices.get(&format!("{}ZZ", name)).copied()
-    }
+    prices
+        .get(name)
+        .or_else(|| prices.get(&alt_zz_name(name)))
+        .copied()
 }
 
 fn calc_sell_net(gross: i64) -> i64 {
@@ -272,11 +268,13 @@ impl CraftCalculator {
 
         for ing in raw_ingredients {
             let total_req_base = ing.required * craft_count;
-            let expected_req = if consider_success || consider_critical {
-                ((ing.required as f64) * expected_attempts).ceil() as i64
+            // 금액은 소수 기대값(qty)으로, 화면에 보이는 개수(expected_req)만 올림
+            let qty = if consider_success || consider_critical {
+                (ing.required as f64) * expected_attempts
             } else {
-                total_req_base
+                total_req_base as f64
             };
+            let expected_req = (qty - 1e-9).ceil() as i64; // 부동소수 오차로 1개 더 올라가지 않도록
 
             let ing_norm = ing.display_name.trim_end_matches("ZZ");
             let mut bag_count: i64 = 0;
@@ -314,9 +312,10 @@ impl CraftCalculator {
                 price
             };
 
-            let ing_total_cost = unit_price.map(|p| p * expected_req);
-            let ing_gap_cost = unit_price.map(|p| p * shortage);
-            let ing_sell_gross = unit_price.map(|p| p * used_owned);
+            let money = |p: i64, n: f64| (p as f64 * n).round() as i64;
+            let ing_total_cost = unit_price.map(|p| money(p, qty));
+            let ing_gap_cost = unit_price.map(|p| money(p, (qty - total_owned as f64).max(0.0)));
+            let ing_sell_gross = unit_price.map(|p| money(p, qty.min(total_owned as f64)));
             let ing_sell_net = ing_sell_gross.map(calc_sell_net);
             let ing_all_owned_net = unit_price.map(|p| calc_sell_net(p * total_owned));
 
