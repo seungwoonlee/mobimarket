@@ -165,6 +165,12 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
         except Exception:
             ingredients = []
 
+        # GUI(calculator/mod.rs)와 같은 기준: 1회 제작분(produced)을 얻는 기대 시도 횟수만큼의 재료비
+        p_succ = max(0.01, min(1.0, norm_succ / 100.0))
+        p_crit = max(0.0, min(1.0, norm_crit / 100.0))
+        expected_yield = p_succ * (produced + p_crit)
+        expected_attempts = produced / expected_yield
+
         total_mat_cost = 0
         missing_prices = []
         ing_details = []
@@ -182,7 +188,7 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
                     missing_prices.append(ing_name)
                     cost = None
                 else:
-                    cost = req_count * unit_price
+                    cost = round(req_count * expected_attempts * unit_price)
                     total_mat_cost += cost
 
             ing_details.append({
@@ -196,9 +202,6 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
         market_price = prod_snap[1] if prod_snap else None
 
     fee_rate = 0.10
-    p_succ = max(0.0, min(1.0, norm_succ / 100.0))
-    p_crit = max(0.0, min(1.0, norm_crit / 100.0))
-    expected_yield = p_succ * (produced + p_crit)
 
     if market_price is None or missing_prices:
         if market_price is None:
@@ -219,7 +222,7 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
             "ingredients": ing_details,
         }
 
-    expected_revenue = expected_yield * market_price * (1.0 - fee_rate)
+    expected_revenue = produced * market_price * (1.0 - fee_rate)
     net_profit = expected_revenue - total_mat_cost
     roi = (net_profit / total_mat_cost * 100.0) if total_mat_cost > 0 else 0.0
 
