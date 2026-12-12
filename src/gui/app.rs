@@ -183,11 +183,34 @@ pub struct MobiMarketApp {
     egui_ctx: egui::Context,
     tx: Sender<AppAsyncEvent>,
     rx: Receiver<AppAsyncEvent>,
-    is_refreshing: bool,
+    refresh_gate: RefreshGate,
     is_retrying_connector: bool,
     last_seen_collection_epoch: u64,
     search_seq: u64,
     calc_seq: u64,
+}
+
+/// 갱신은 한 번에 하나만 실행하고, 실행 중 들어온 요청은 1건으로 합쳐 끝난 뒤 다시 실행한다
+#[derive(Default)]
+struct RefreshGate {
+    running: bool,
+    pending: Option<bool>, // from_retry_popup
+}
+
+impl RefreshGate {
+    fn begin(&mut self, from_retry_popup: bool) -> bool {
+        if self.running {
+            self.pending = Some(self.pending.unwrap_or(false) || from_retry_popup);
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    fn finish(&mut self) -> Option<bool> {
+        self.running = false;
+        self.pending.take()
+    }
 }
 
 impl MobiMarketApp {
@@ -251,7 +274,7 @@ impl MobiMarketApp {
             egui_ctx: cc.egui_ctx.clone(),
             tx,
             rx,
-            is_refreshing: false,
+            refresh_gate: RefreshGate::default(),
             is_retrying_connector: false,
             last_seen_collection_epoch: initial_epoch,
             search_seq: 0,
@@ -267,7 +290,7 @@ impl MobiMarketApp {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 AppAsyncEvent::RefreshCompleted(payload) => {
-                    self.is_refreshing = false;
+                    let queued_refresh = self.refresh_gate.finish();
                     self.cli_connected = payload.cli_connected;
 
                     if !self.cli_connected {
@@ -361,6 +384,10 @@ impl MobiMarketApp {
 
                     self.recalculate_cost();
                     self.recalculate_all_recipes();
+
+                    if let Some(from_retry_popup) = queued_refresh {
+                        self.trigger_refresh(from_retry_popup);
+                    }
                 }
                 AppAsyncEvent::SearchCompleted { seq, keyword, rows } => {
                     if seq != self.search_seq {
@@ -398,10 +425,9 @@ impl MobiMarketApp {
 
     /// 비동기 데이터 갱신 트리거 (UI 스레드 블로킹 제거, N+1 DB 쿼리 제거)
     pub fn trigger_refresh(&mut self, from_retry_popup: bool) {
-        if self.is_refreshing && !from_retry_popup {
+        if !self.refresh_gate.begin(from_retry_popup) {
             return;
         }
-        self.is_refreshing = true;
 
         let cli = self.cli.clone();
         let db = self.db.clone();
@@ -3495,4 +3521,20 @@ fn snapshot_to_plot_x(snap: &SnapshotRecord, fallback_idx: usize) -> f64 {
     chrono::NaiveDateTime::parse_from_str(&snap.scraped_at, "%Y-%m-%d %H:%M:%S")
         .map(|dt| dt.and_utc().timestamp() as f64)
         .unwrap_or(fallback_idx as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_requested_while_running_is_replayed_once() {
+        let mut gate = RefreshGate::default();
+        assert!(gate.begin(false));
+        assert!(!gate.begin(true), "동시 실행 금지");
+        assert!(!gate.begin(false));
+        assert_eq!(gate.finish(), Some(true), "재시도 팝업 플래그 유지");
+        assert!(gate.begin(true));
+        assert_eq!(gate.finish(), None);
+    }
 }
