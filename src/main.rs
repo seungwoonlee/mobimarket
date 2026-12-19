@@ -1,11 +1,6 @@
 #![windows_subsystem = "windows"]
 
-mod calculator;
-mod cli;
-mod collector;
-mod config;
-mod gui;
-mod store;
+use mobi_market::{cli, collector, config, gui, store};
 
 use cli::CliClient;
 use collector::Collector;
@@ -51,7 +46,7 @@ fn main() -> Result<(), eframe::Error> {
         }
     }
 
-    // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 300초 = 5분)
+    // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 600초 = 10분)
     let cli = Arc::new(CliClient::new());
     let collector = Collector::new(cli.clone(), db.clone(), DEFAULT_COLLECT_INTERVAL_SECS);
 

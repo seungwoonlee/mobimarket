@@ -285,10 +285,10 @@ fn has_armor_token(name: &str, token: &str) -> bool {
 /// - '마블 힐링 완드' 등 '힐링'이 포함된 아이템이 '링'으로 오분류되지 않도록 방어
 /// - '허상의 마력석' 등이 '상의'로 인해 방어구로 오분류되지 않도록 토큰 경계 검사
 pub fn get_equipment_slot(name: &str) -> EquipmentSlot {
-    let is_ring = name.contains(" 링")
+    let is_ring = name == "링"
+        || name.contains(" 링")
         || name.ends_with("링ZZ")
-        || name.ends_with("링")
-        || (name.contains("링") && !name.contains("힐링"));
+        || name.ends_with("링");
 
     if name.contains("네크리스") || is_ring {
         EquipmentSlot::Accessory
@@ -330,173 +330,41 @@ pub fn is_job_equipment(job_name: &str, item_name: &str) -> bool {
         return true;
     }
 
-    // 2. 직업별 1:1 고유 무기 및 방어구 매칭
-    // 석궁사수: 라이트 크로스보우 + 가죽 갑옷
-    if job.contains("석궁") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라이트 크로스보우"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 장궁병: 라이트 롱보우 + 가죽 갑옷
-    if job.contains("장궁") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라이트 롱보우"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 궁수/명사수: 숏보우 + 가죽 갑옷
-    if job.contains("궁수") || job.contains("명사수") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("숏보우"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
+    // 2. 직업별 1:1 고유 무기 및 방어구 매칭 테이블 (순서 중요: 구체적인 직업명을 먼저 검사)
+    const JOB_EQUIPMENT_RULES: &[(&[&str], &str, &str)] = &[
+        (&["석궁"], "라이트 크로스보우", "가죽 갑옷"),
+        (&["장궁"], "라이트 롱보우", "가죽 갑옷"),
+        (&["궁수", "명사수"], "숏보우", "가죽 갑옷"),
+        (&["검술사", "검사"], "론 엣지소드", "비늘 갑옷"),
+        (&["대검"], "그레이트 소드", "비늘 갑옷"),
+        (&["기사"], "라이트 핼버드", "비늘 갑옷"),
+        (&["전사"], "숏소드", "비늘 갑옷"),
+        (&["듀얼", "쌍검"], "샤프 듀얼소드", "가죽 갑옷"),
+        (&["격투", "인파이터"], "라이트 너클", "가죽 갑옷"),
+        (&["도적", "어쌔신"], "서펜트 의식용 단검", "가죽 갑옷"),
+        (&["댄서"], "꽃잎 접부채", "가죽 갑옷"),
+        (&["악사"], "커브드 하프", "가죽 갑옷"),
+        (&["음유"], "켈틱 류트", "가죽 갑옷"),
+        (&["빙결"], "스노우 오브", "전투복"),
+        (&["화염", "전격"], "우드 완드", "전투복"),
+        (&["마법"], "크리스탈 스태프", "전투복"),
+        (&["힐러"], "마블 힐링 완드", "전투복"),
+        (&["사제"], "라운드헤드 케인", "전투복"),
+        (&["수도"], "블런트 쿼터스태프", "전투복"),
+        (&["암흑"], "라운드 코일", "전투복"),
+    ];
+
+    for &(keywords, weapon, armor) in JOB_EQUIPMENT_RULES {
+        if keywords.iter().any(|kw| job.contains(kw)) {
+            return match slot {
+                EquipmentSlot::Weapon => item_name.contains(weapon),
+                EquipmentSlot::Armor => item_name.contains(armor),
+                _ => false,
+            };
+        }
     }
 
-    // 검술사/검사: 론 엣지소드 + 비늘 갑옷
-    if job.contains("검술사") || job.contains("검사") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("론 엣지소드"),
-            EquipmentSlot::Armor => item_name.contains("비늘 갑옷"),
-            _ => false,
-        };
-    }
-    // 대검전사: 그레이트 소드 + 비늘 갑옷
-    if job.contains("대검") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("그레이트 소드"),
-            EquipmentSlot::Armor => item_name.contains("비늘 갑옷"),
-            _ => false,
-        };
-    }
-    // 기사: 라이트 핼버드 + 비늘 갑옷
-    if job.contains("기사") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라이트 핼버드"),
-            EquipmentSlot::Armor => item_name.contains("비늘 갑옷"),
-            _ => false,
-        };
-    }
-    // 일반 전사: 숏소드 + 비늘 갑옷
-    if job.contains("전사") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("숏소드"),
-            EquipmentSlot::Armor => item_name.contains("비늘 갑옷"),
-            _ => false,
-        };
-    }
-
-    // 듀얼블레이드/쌍검: 샤프 듀얼소드 + 가죽 갑옷
-    if job.contains("듀얼") || job.contains("쌍검") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("샤프 듀얼소드"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 격투가: 라이트 너클 + 가죽 갑옷
-    if job.contains("격투") || job.contains("인파이터") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라이트 너클"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 도적/어쌔신: 서펜트 의식용 단검 + 가죽 갑옷
-    if job.contains("도적") || job.contains("어쌔신") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("서펜트 의식용 단검"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-
-    // 댄서: 꽃잎 접부채 + 가죽 갑옷
-    if job.contains("댄서") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("꽃잎 접부채"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 악사: 커브드 하프 + 가죽 갑옷
-    if job.contains("악사") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("커브드 하프"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-    // 음유시인: 켈틱 류트 + 가죽 갑옷
-    if job.contains("음유") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("켈틱 류트"),
-            EquipmentSlot::Armor => item_name.contains("가죽 갑옷"),
-            _ => false,
-        };
-    }
-
-    // 빙결술사: 스노우 오브 + 전투복
-    if job.contains("빙결") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("스노우 오브"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-    // 화염술사 / 전격술사: 우드 완드 + 전투복
-    if job.contains("화염") || job.contains("전격") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("우드 완드"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-    // 일반 마법사: 크리스탈 스태프 + 전투복
-    if job.contains("마법") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("크리스탈 스태프"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-
-    // 힐러: 마블 힐링 완드 + 전투복
-    if job.contains("힐러") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("마블 힐링 완드"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-    // 사제: 라운드헤드 케인 + 전투복
-    if job.contains("사제") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라운드헤드 케인"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-    // 수도사: 블런트 쿼터스태프 + 전투복
-    if job.contains("수도") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("블런트 쿼터스태프"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-    // 암흑술사: 라운드 코일 + 전투복
-    if job.contains("암흑") {
-        return match slot {
-            EquipmentSlot::Weapon => item_name.contains("라운드 코일"),
-            EquipmentSlot::Armor => item_name.contains("전투복"),
-            _ => false,
-        };
-    }
-
+    // 매칭 규칙에 없는 신규/미정의 직업은 장비를 숨기지 않도록 허용(true)으로 fallback
     true
 }
 
@@ -542,16 +410,33 @@ pub fn normalize_search_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
 }
 
+/// 'ZZ' 접미사가 있으면 제거한 기본 이름 반환 (단일 접미사 제거)
+pub fn strip_zz_suffix(item_name: &str) -> &str {
+    item_name.strip_suffix("ZZ").unwrap_or(item_name)
+}
+
 /// 'ZZ' 접미사가 있으면 뗀 이름, 없으면 붙인 이름
 pub fn alt_zz_name(item_name: &str) -> String {
-    if item_name.ends_with("ZZ") {
-        item_name.trim_end_matches("ZZ").to_string()
+    if let Some(base) = item_name.strip_suffix("ZZ") {
+        base.to_string()
     } else {
         format!("{}ZZ", item_name)
     }
 }
 
+/// 시세 맵에서 ZZ 양방향 호환으로 가격 조회
+pub fn lookup_price(prices: &std::collections::HashMap<String, i64>, name: &str) -> Option<i64> {
+    prices
+        .get(name)
+        .or_else(|| prices.get(&alt_zz_name(name)))
+        .copied()
+}
+
 /// 모든 유저가 기본적으로 넘치게 보유하여 구매 가치가 없는 무가치 기본 재료 판별 (원가 0데카 취급)
 pub fn is_zero_cost_material(name: &str) -> bool {
-    name.trim().trim_end_matches("ZZ") == "세공된 페리도트"
+    let mut s = name.trim();
+    while let Some(stripped) = s.strip_suffix("ZZ") {
+        s = stripped;
+    }
+    s == "세공된 페리도트"
 }
