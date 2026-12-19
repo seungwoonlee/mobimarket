@@ -1124,7 +1124,14 @@ impl MobiMarketApp {
                 list
             }
             ItemGroup::All => self.monitored_items.clone(),
-            ItemGroup::HighValue => GROUP_HIGH_VALUE.iter().map(|s| s.to_string()).collect(),
+            ItemGroup::HighValue => {
+                let top = top_expensive_items(&self.latest_prices, 20);
+                if top.is_empty() {
+                    GROUP_HIGH_VALUE.iter().map(|s| s.to_string()).collect()
+                } else {
+                    top
+                }
+            }
             ItemGroup::Materials => {
                 if self.recipe_materials_cache.is_empty() {
                     let mut list: Vec<String> = crate::config::GROUP_MATERIALS.iter().map(|s| s.to_string()).collect();
@@ -4177,6 +4184,29 @@ fn snapshots_since<'a>(snaps: &'a [SnapshotRecord], cutoff: &str) -> &'a [Snapsh
     &snaps[snaps.partition_point(|s| s.scraped_at.as_str() < cutoff)..]
 }
 
+/// 로컬 시세 맵에서 ZZ 중복을 제거하고 가격 높은 순 상위 N개 품목명을 반환 (추가 CLI 호출 없음)
+fn top_expensive_items(latest_prices: &HashMap<String, i64>, limit: usize) -> Vec<String> {
+    let mut best_by_base: HashMap<String, i64> = HashMap::new();
+    for (name, &price) in latest_prices {
+        if price <= 0 {
+            continue;
+        }
+        let base = strip_zz_suffix(name).to_string();
+        best_by_base
+            .entry(base)
+            .and_modify(|p| {
+                if price > *p {
+                    *p = price;
+                }
+            })
+            .or_insert(price);
+    }
+
+    let mut ranked: Vec<(String, i64)> = best_by_base.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(limit).map(|(name, _)| name).collect()
+}
+
 /// 초 단위 잔여 시간을 읽기 쉬운 한글 포맷(초 / 분 초 / 시간 분)으로 변환
 fn format_duration_short(secs: i64) -> String {
     let s = secs.max(0);
@@ -4267,6 +4297,44 @@ mod tests {
                 assert!(from_retry_popup);
             }
             _ => panic!("RefreshCompleted가 아닌 RefreshAborted여야 합니다"),
+        }
+    }
+
+    #[test]
+    fn top_expensive_items_dedups_zz_filters_non_positive_and_limits_to_20() {
+        let mut prices = HashMap::new();
+        for i in 1..=25 {
+            prices.insert(format!("아이템{:02}", i), i * 100);
+        }
+        // ZZ 중복 및 비양수 가격 섞기
+        prices.insert("아이템25ZZ".to_string(), 2500);
+        prices.insert("아이템24ZZ".to_string(), 9999);
+        prices.insert("공짜아이템".to_string(), 0);
+        prices.insert("오류아이템".to_string(), -50);
+
+        let top = top_expensive_items(&prices, 20);
+        assert_eq!(top.len(), 20);
+        assert_eq!(top[0], "아이템24"); // 9999 (ZZ 병합 후 최고가)
+        assert_eq!(top[1], "아이템25"); // 2500 (중복 없이 1개)
+        assert_eq!(top[19], "아이템06"); // 600
+        assert!(!top.iter().any(|n| n == "공짜아이템" || n == "오류아이템"));
+    }
+
+    #[test]
+    fn season3_stones_are_registered_in_groups_and_default_monitored() {
+        assert_eq!(GROUP_MAGIC_STONES.len(), 6);
+        assert_eq!(GROUP_SOUL_STONES.len(), 10);
+        for s in GROUP_MAGIC_STONES.iter().chain(GROUP_SOUL_STONES.iter()) {
+            assert!(
+                crate::config::DEFAULT_MONITORED_NAMES.contains(s),
+                "기본 모니터링 목록 누락: {}",
+                s
+            );
+            assert!(
+                crate::config::GROUP_MATERIALS.contains(s),
+                "재료 그룹 누락: {}",
+                s
+            );
         }
     }
 }
