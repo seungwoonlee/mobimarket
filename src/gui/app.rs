@@ -114,7 +114,9 @@ pub enum ItemGroup {
     Boxes,
     Bags,
     Remnant,
+    Frost,
     Abyss,
+    SevereCold,
     MyJob,
 }
 
@@ -128,9 +130,11 @@ impl ItemGroup {
             ItemGroup::MagicStones => "마력석",
             ItemGroup::SoulStones => "영혼석",
             ItemGroup::Boxes => "상자류",
-            ItemGroup::Bags => "컬렉션 백",
-            ItemGroup::Remnant => "잔영 장비",
-            ItemGroup::Abyss => "해연 장비",
+            ItemGroup::Bags => "컬렉션",
+            ItemGroup::Remnant => "잔영",
+            ItemGroup::Frost => "서리",
+            ItemGroup::Abyss => "해연",
+            ItemGroup::SevereCold => "혹한",
             ItemGroup::MyJob => "내 직업 장비",
         }
     }
@@ -1143,33 +1147,69 @@ impl MobiMarketApp {
             }
             ItemGroup::MagicStones => GROUP_MAGIC_STONES.iter().map(|s| s.to_string()).collect(),
             ItemGroup::SoulStones => GROUP_SOUL_STONES.iter().map(|s| s.to_string()).collect(),
-            ItemGroup::Boxes => GROUP_BOXES.iter().map(|s| s.to_string()).collect(),
-            ItemGroup::Bags => GROUP_BAGS.iter().map(|s| s.to_string()).collect(),
+            ItemGroup::Boxes => {
+                let mut items = collect_keyword_items(
+                    &["패키지", "선택 상자", "모자 상자"],
+                    GROUP_BOXES,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
+            }
+            ItemGroup::Bags => {
+                let mut items = collect_keyword_items(
+                    &["컬렉션"],
+                    GROUP_BAGS,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
+            }
             ItemGroup::Remnant => {
-                let job = &self.job_name;
-                let items: Vec<String> = self.all_recipes
-                    .iter()
-                    .filter(|r| r.display_name.contains("잔영") && (job == "미연동" || is_job_equipment(job, &r.display_name)))
-                    .map(|r| r.display_name.clone())
-                    .collect();
-                if items.is_empty() {
-                    self.monitored_items.iter().filter(|s| s.contains("잔영")).cloned().collect()
-                } else {
-                    items
-                }
+                let mut items = collect_series_items(
+                    "잔영",
+                    &self.job_name,
+                    &self.all_recipes,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
+            }
+            ItemGroup::Frost => {
+                let mut items = collect_series_items(
+                    "서리",
+                    &self.job_name,
+                    &self.all_recipes,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
             }
             ItemGroup::Abyss => {
-                let job = &self.job_name;
-                let items: Vec<String> = self.all_recipes
-                    .iter()
-                    .filter(|r| r.display_name.contains("해연") && (job == "미연동" || is_job_equipment(job, &r.display_name)))
-                    .map(|r| r.display_name.clone())
-                    .collect();
-                if items.is_empty() {
-                    self.monitored_items.iter().filter(|s| s.contains("해연")).cloned().collect()
-                } else {
-                    items
-                }
+                let mut items = collect_series_items(
+                    "해연",
+                    &self.job_name,
+                    &self.all_recipes,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
+            }
+            ItemGroup::SevereCold => {
+                let mut items = collect_series_items(
+                    "혹한",
+                    &self.job_name,
+                    &self.all_recipes,
+                    &self.monitored_items,
+                    &self.latest_prices,
+                );
+                sort_items_by_price_desc(&mut items, &self.latest_prices);
+                items
             }
             ItemGroup::MyJob => {
                 let job = &self.job_name;
@@ -1606,7 +1646,9 @@ impl MobiMarketApp {
                         ItemGroup::Boxes,
                         ItemGroup::Bags,
                         ItemGroup::Remnant,
+                        ItemGroup::Frost,
                         ItemGroup::Abyss,
+                        ItemGroup::SevereCold,
                         ItemGroup::MyJob,
                     ] {
                         if ui
@@ -4184,6 +4226,86 @@ fn snapshots_since<'a>(snaps: &'a [SnapshotRecord], cutoff: &str) -> &'a [Snapsh
     &snaps[snaps.partition_point(|s| s.scraped_at.as_str() < cutoff)..]
 }
 
+/// 키워드 배열 중 하나 이상을 포함하는 품목을 시드/모니터링/로컬 시세에서 ZZ 중복 제거해 수집
+fn collect_keyword_items(
+    keywords: &[&str],
+    seed_items: &[&str],
+    monitored_items: &[String],
+    latest_prices: &HashMap<String, i64>,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    let matches = |s: &str| keywords.iter().any(|kw| s.contains(kw));
+
+    for &s in seed_items {
+        if matches(s) && seen.insert(strip_zz_suffix(s).to_string()) {
+            out.push(s.to_string());
+        }
+    }
+    for s in monitored_items {
+        if matches(s) && seen.insert(strip_zz_suffix(s).to_string()) {
+            out.push(s.clone());
+        }
+    }
+    for s in latest_prices.keys() {
+        let base = strip_zz_suffix(s);
+        if matches(base) && seen.insert(base.to_string()) {
+            out.push(base.to_string());
+        }
+    }
+    out
+}
+
+/// 장비 시리즈 키워드(잔영/서리/해연/혹한) 기준 품목 수집 (직업 필터 호환, ZZ 중복 제거)
+fn collect_series_items(
+    series: &str,
+    job_name: &str,
+    all_recipes: &[RecipeRecord],
+    monitored_items: &[String],
+    latest_prices: &HashMap<String, i64>,
+) -> Vec<String> {
+    let job_ok = |name: &str| job_name == "미연동" || is_job_equipment(job_name, name);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+
+    for r in all_recipes {
+        if r.display_name.contains(series)
+            && job_ok(&r.display_name)
+            && seen.insert(strip_zz_suffix(&r.display_name).to_string())
+        {
+            out.push(r.display_name.clone());
+        }
+    }
+    if out.is_empty() {
+        for s in monitored_items {
+            if s.contains(series) && seen.insert(strip_zz_suffix(s).to_string()) {
+                out.push(s.clone());
+            }
+        }
+        for s in latest_prices.keys() {
+            let base = strip_zz_suffix(s);
+            if base.contains(series) && seen.insert(base.to_string()) {
+                out.push(base.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 품목 목록을 최신 시세 높은 순으로 정렬 (시세 없음은 맨 뒤, 동률 시 이름 오름차순)
+fn sort_items_by_price_desc(items: &mut [String], latest_prices: &HashMap<String, i64>) {
+    items.sort_by(|a, b| {
+        let pa = crate::config::lookup_price(latest_prices, a);
+        let pb = crate::config::lookup_price(latest_prices, b);
+        match (pb, pa) {
+            (Some(b_p), Some(a_p)) => b_p.cmp(&a_p).then_with(|| a.cmp(b)),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (None, None) => a.cmp(b),
+        }
+    });
+}
+
 /// 로컬 시세 맵에서 ZZ 중복을 제거하고 가격 높은 순 상위 N개 품목명을 반환 (추가 CLI 호출 없음)
 fn top_expensive_items(latest_prices: &HashMap<String, i64>, limit: usize) -> Vec<String> {
     let mut best_by_base: HashMap<String, i64> = HashMap::new();
@@ -4336,5 +4458,49 @@ mod tests {
                 s
             );
         }
+    }
+
+    #[test]
+    fn boxes_collections_and_series_groups_filter_and_sort_by_price_desc() {
+        let mut prices = HashMap::new();
+        prices.insert("테스트 패키지".to_string(), 5000);
+        prices.insert("바람개비 모자 상자(거래가능)".to_string(), 12000);
+        prices.insert("특별 선택 상자".to_string(), 9000);
+        prices.insert("서머 바캉스 컬렉션 백".to_string(), 35000);
+        prices.insert("신규 컬렉션 상자".to_string(), 40000);
+        prices.insert("서리의 대검ZZ".to_string(), 20000);
+        prices.insert("혹한의 갑옷 상의ZZ".to_string(), 50000);
+        prices.insert("일반 물약".to_string(), 100);
+
+        let mut boxes = collect_keyword_items(
+            &["패키지", "선택 상자", "모자 상자"],
+            GROUP_BOXES,
+            &[],
+            &prices,
+        );
+        sort_items_by_price_desc(&mut boxes, &prices);
+        assert_eq!(boxes[0], "바람개비 모자 상자(거래가능)");
+        assert_eq!(boxes[1], "특별 선택 상자");
+        assert_eq!(boxes[2], "테스트 패키지");
+        assert!(!boxes.iter().any(|n| n == "일반 물약"));
+
+        let mut cols = collect_keyword_items(&["컬렉션"], GROUP_BAGS, &[], &prices);
+        sort_items_by_price_desc(&mut cols, &prices);
+        assert_eq!(cols[0], "신규 컬렉션 상자");
+        assert_eq!(cols[1], "서머 바캉스 컬렉션 백");
+
+        let mut frost = collect_series_items("서리", "미연동", &[], &[], &prices);
+        sort_items_by_price_desc(&mut frost, &prices);
+        assert_eq!(frost, vec!["서리의 대검".to_string()]);
+
+        let mut severe = collect_series_items("혹한", "미연동", &[], &[], &prices);
+        sort_items_by_price_desc(&mut severe, &prices);
+        assert_eq!(severe, vec!["혹한의 갑옷 상의".to_string()]);
+
+        assert_eq!(ItemGroup::Bags.label(), "컬렉션");
+        assert_eq!(ItemGroup::Remnant.label(), "잔영");
+        assert_eq!(ItemGroup::Frost.label(), "서리");
+        assert_eq!(ItemGroup::Abyss.label(), "해연");
+        assert_eq!(ItemGroup::SevereCold.label(), "혹한");
     }
 }
