@@ -120,7 +120,53 @@ impl Collector {
             }
         }
 
-        // 3. 모니터링 품목 목록 (사용자가 추가한 품목 + 기본 품목)
+        // 3. 상자류/컬렉션 자동 발견 키워드 1회 조회 (신규 출시 품목 자동 모니터링 편입 + 중복 수집 방지)
+        let discover_keywords: Vec<String> = crate::config::AUTO_DISCOVER_KEYWORDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut discovered_names: Vec<(String, String)> = Vec::new();
+        let mut discovered_snapshots = Vec::new();
+        let mut already_collected: HashSet<String> = HashSet::new();
+        match self.cli.get_market_prices(&discover_keywords).await {
+            Ok(res) => {
+                if let Some(results) = res.results {
+                    for q in results {
+                        for row in q.rows {
+                            let norm = crate::config::strip_zz_suffix(&row.display_name).to_string();
+                            if already_collected.insert(norm) {
+                                discovered_names.push((row.display_name.clone(), "자동발견".to_string()));
+                                if let Some(min_price) = row.min_unit_price {
+                                    discovered_snapshots.push((
+                                        row.display_name,
+                                        row.rarity,
+                                        row.star,
+                                        row.season,
+                                        min_price,
+                                        row.in_stock,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !discovered_names.is_empty() {
+                    if let Err(e) = self.db.add_monitored_items_batch(discovered_names).await {
+                        warn!("자동 발견 상자/컬렉션 모니터링 등록 실패: {}", e);
+                    }
+                }
+                if !discovered_snapshots.is_empty() {
+                    if let Err(e) = self.db.insert_snapshots_batch(discovered_snapshots).await {
+                        warn!("자동 발견 상자/컬렉션 스냅샷 저장 실패: {}", e);
+                    }
+                }
+            }
+            Err(e) => {
+                warn!("상자류/컬렉션 키워드 자동 발견 실패: {}", e);
+            }
+        }
+
+        // 4. 모니터링 품목 목록 (사용자가 추가한 품목 + 기본 품목)
         let mut names: Vec<String> = self.db.get_monitored_items().await.unwrap_or_else(|e| {
             warn!("모니터링 품목 조회 실패: {}", e);
             Vec::new()
@@ -132,7 +178,10 @@ impl Collector {
                 .collect();
         }
 
+        // 방금 키워드 조회로 이미 스냅샷을 저장한 품목은 청크 수집에서 제외
+        names.retain(|n| !already_collected.contains(crate::config::strip_zz_suffix(n)));
         let mut seen_names: HashSet<String> = names.iter().cloned().collect();
+        seen_names.extend(already_collected.iter().cloned());
 
         // 잔영/서리/해연/혹한 레시피의 하위 재료들 및 완제품 이름들도 모니터링 대상에 포함 (O(1) 중복 체크)
         if let Ok(recipes) = self.db.get_recipes(None).await {
