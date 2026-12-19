@@ -978,6 +978,36 @@ impl MobiMarketApp {
             .any(|m| strip_zz_suffix(m) == target)
     }
 
+    /// 검색 결과 등 여러 품목을 한 번에 모니터링에 배치 추가 (단일 트랜잭션, ZZ 중복 방지)
+    pub fn add_items_to_monitored_batch(&mut self, item_names: &[String]) {
+        let mut batch = Vec::new();
+        let mut seen: HashSet<String> = self
+            .monitored_items
+            .iter()
+            .map(|m| strip_zz_suffix(m).to_string())
+            .collect();
+
+        for name in item_names {
+            let norm = strip_zz_suffix(name).to_string();
+            if seen.insert(norm) {
+                self.monitored_items.push(name.clone());
+                batch.push((name.clone(), "사용자 추가".to_string()));
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+
+        let db = self.db.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        tokio::spawn(async move {
+            let _ = db.add_monitored_items_batch(batch).await;
+            let _ = tx.send(AppAsyncEvent::MonitoredMutated { select_item: None });
+            ctx.request_repaint();
+        });
+    }
+
     /// 모니터링 품목 추가 (비동기)
     pub fn add_item_to_monitored(&mut self, item_name: &str) {
         let db = self.db.clone();
@@ -1689,6 +1719,14 @@ impl MobiMarketApp {
 
                 // 검색 결과가 있는 경우 표시
                 if !self.market_search_results.is_empty() {
+                    let unmonitored_names: Vec<String> = self
+                        .market_search_results
+                        .iter()
+                        .filter(|r| !self.has_monitored_item(&r.display_name))
+                        .map(|r| r.display_name.clone())
+                        .collect();
+                    let mut do_add_all_monitored = false;
+
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -1699,16 +1737,33 @@ impl MobiMarketApp {
                                 .size(11.0)
                                 .color(Color32::YELLOW),
                             );
+                            if !unmonitored_names.is_empty()
+                                && ui
+                                    .small_button(format!(
+                                        "+ 전체 모니터링 추가 ({}건)",
+                                        unmonitored_names.len()
+                                    ))
+                                    .clicked()
+                            {
+                                do_add_all_monitored = true;
+                            }
                             if ui.small_button("닫기").clicked() {
                                 self.market_search_results.clear();
                             }
                         });
 
+                        let scroll_target_h =
+                            ((self.market_search_results.len() as f32) * 26.0 + 12.0)
+                                .clamp(100.0, 260.0);
                         egui::ScrollArea::vertical()
                             .id_salt("market_search_results_scroll")
                             .drag_to_scroll(false)
                             .auto_shrink([false, false])
-                            .max_height(180.0)
+                            .min_scrolled_height(scroll_target_h)
+                            .max_height(260.0)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
                             .show(ui, |ui| {
                                 let mut item_to_add_monitored: Option<String> = None;
                                 let mut item_to_toggle_fav_from_search: Option<String> = None;
@@ -1786,6 +1841,9 @@ impl MobiMarketApp {
                                 }
                             });
                     });
+                    if do_add_all_monitored {
+                        self.add_items_to_monitored_batch(&unmonitored_names);
+                    }
                 }
 
                 if let Some(err) = &self.search_error_msg {
