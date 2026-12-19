@@ -65,16 +65,40 @@ pub struct CraftableItemsResponse {
 pub struct CraftItem {
     #[serde(rename = "DisplayName")]
     pub display_name: String,
+    #[serde(rename = "Variant", default)]
+    pub variant: Option<i64>,
     #[serde(rename = "Craftable")]
     pub craftable: bool,
     #[serde(rename = "ProducedPerCraft")]
     pub produced_per_craft: i64,
     #[serde(rename = "SuccessRate")]
     pub success_rate: f64,
-    #[serde(rename = "CriticalSuccessRate")]
+    /// 시설 미건설 시 CLI에서 생략되므로 default(0.0) 필수
+    #[serde(rename = "CriticalSuccessRate", default)]
     pub critical_success_rate: f64,
+    #[serde(rename = "Reason", default)]
+    pub reason: Option<String>,
     #[serde(rename = "Ingredients")]
     pub ingredients: Vec<CraftIngredient>,
+}
+
+impl CraftItem {
+    pub fn reason_label(&self) -> Option<&'static str> {
+        self.reason.as_deref().map(craft_reason_label)
+    }
+}
+
+/// CLI 제작 불가 Reason 코드 -> 한글 라벨 변환
+pub fn craft_reason_label(reason: &str) -> &'static str {
+    match reason {
+        "insufficient_living_skill_level" => "생활 스킬 레벨 부족",
+        "insufficient_facility_level" => "시설 레벨 부족",
+        "insufficient_decor_score" => "데코 점수 부족",
+        "not_enough_ingredient" => "재료 부족",
+        "ingredient_locked" => "재료 잠금됨",
+        "insufficient_transfer_cost" => "이동 비용 부족",
+        _ => "제작 조건 미충족",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,4 +121,84 @@ pub struct OwnedItem {
     pub count: i64,
     #[serde(rename = "IsLocked", default)]
     pub is_locked: bool,
+}
+
+/// get_market_prices ({"favorites": true}) 응답 모델
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FavoriteMarketResponse {
+    #[serde(rename = "Rows", default)]
+    pub rows: Vec<MarketRow>,
+}
+
+/// get_market_price_detail 호가 단계 (최대 3단계)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PriceTier {
+    #[serde(rename = "UnitPrice")]
+    pub unit_price: i64,
+    #[serde(rename = "Count")]
+    pub count: i64,
+}
+
+/// get_market_price_detail 응답 모델
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MarketPriceDetail {
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    #[serde(rename = "Rarity", default)]
+    pub rarity: Option<String>,
+    #[serde(rename = "Star", default)]
+    pub star: Option<i64>,
+    #[serde(rename = "Season", default)]
+    pub season: Option<String>,
+    #[serde(rename = "MainAttributeRange", default)]
+    pub main_attribute_range: Option<String>,
+    #[serde(rename = "MinAskUnitPrice", default)]
+    pub min_ask_unit_price: Option<i64>,
+    #[serde(rename = "MaxAskUnitPrice", default)]
+    pub max_ask_unit_price: Option<i64>,
+    #[serde(rename = "AverageUnitPrice", default)]
+    pub average_unit_price: Option<i64>,
+    #[serde(rename = "PriceTiers", default)]
+    pub price_tiers: Vec<PriceTier>,
+}
+
+/// get_altering_works 개별 작업 모델 (내부 필드 PascalCase)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AlteringWork {
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    #[serde(rename = "FacilityName")]
+    pub facility_name: String,
+    #[serde(rename = "State")]
+    pub state: String,
+    #[serde(rename = "IsCompleted")]
+    pub is_completed: bool,
+    #[serde(rename = "RemainingSeconds", default)]
+    pub remaining_seconds: i64,
+}
+
+/// get_altering_works 응답 모델 (상위 필드 camelCase)
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AlteringWorksResponse {
+    #[serde(rename = "completedCount", default)]
+    pub completed_count: i64,
+    #[serde(rename = "works", default)]
+    pub works: Vec<AlteringWork>,
+}
+
+/// get_currencies 개별 재화 항목
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CurrencyEntry {
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    #[serde(rename = "Amount")]
+    pub amount: i64,
+}
+
+/// 재화 목록에서 주요 잔액 추출 (데카, 정령의 날개)
+pub fn find_currency_amount(entries: &[CurrencyEntry], target_name: &str) -> Option<i64> {
+    entries
+        .iter()
+        .find(|e| e.display_name == target_name)
+        .map(|e| e.amount)
 }
