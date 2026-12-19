@@ -4561,4 +4561,17 @@ mod tests {
         assert_eq!(ItemGroup::Abyss.label(), "해연");
         assert_eq!(ItemGroup::SevereCold.label(), "혹한");
     }
+
+    #[test]
+    fn seed_boxes_and_collections_are_all_in_default_monitored() {
+        assert_eq!(GROUP_BOXES.len(), 16);
+        assert_eq!(GROUP_BAGS.len(), 13);
+        for item in GROUP_BOXES.iter().chain(GROUP_BAGS.iter()) {
+            assert!(
+                crate::config::DEFAULT_MONITORED_NAMES.contains(item),
+                "기본 모니터링 목록 누락: {}",
+                item
+            );
+        }
+    }
 }
