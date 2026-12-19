@@ -136,16 +136,20 @@ class CraftCostTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"MOBIMARKET_DB_PATH": db}):
                 r0 = server.tool_calculate_craft("완제품", success_override=0)
                 r05 = server.tool_calculate_craft("완제품", success_override=0.5)
+                r1 = server.tool_calculate_craft("완제품", success_override=1.0)
                 r50 = server.tool_calculate_craft("완제품", success_override=50)
                 r100 = server.tool_calculate_craft("완제품", success_override=100)
                 with self.assertRaises(ValueError):
                     server.tool_calculate_craft("완제품", success_override=float("nan"))
 
-        # 0%는 하한 클램프(0.01) 적용
+        # 0%, 0.5%, 1.0%는 모두 백분율 그대로 처리되며 0.01 하한 클램프 적용
         self.assertEqual(r0["expected_yield_per_craft"], 0.01)
         self.assertEqual(r0["total_material_cost"], 10000)
-        # 0.5 == 50%
-        self.assertEqual(r05["total_material_cost"], 200)
+        self.assertEqual(r05["expected_yield_per_craft"], 0.01)
+        self.assertEqual(r05["total_material_cost"], 10000)
+        self.assertEqual(r1["expected_yield_per_craft"], 0.01)
+        self.assertEqual(r1["total_material_cost"], 10000)
+        # 50%
         self.assertEqual(r50["total_material_cost"], 200)
         # 100%
         self.assertEqual(r100["total_material_cost"], 100)

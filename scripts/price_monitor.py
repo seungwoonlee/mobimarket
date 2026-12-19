@@ -209,7 +209,7 @@ def notify_discord(message: str, dry_run: bool = False) -> bool:
             data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
-                "User-Agent": "MobiMarket-PriceMonitor/1.2.7",
+                "User-Agent": "MobiMarket-PriceMonitor/1.3.1",
             },
         )
         with urllib.request.urlopen(req, timeout=5):

@@ -410,15 +410,19 @@ pub fn normalize_search_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
 }
 
-/// 'ZZ' 접미사가 있으면 제거한 기본 이름 반환 (단일 접미사 제거)
+/// 'ZZ' 접미사가 있으면 반복 제거한 기본 이름 반환 (Python strip_zz와 규칙 통일)
 pub fn strip_zz_suffix(item_name: &str) -> &str {
-    item_name.strip_suffix("ZZ").unwrap_or(item_name)
+    let mut s = item_name;
+    while let Some(stripped) = s.strip_suffix("ZZ") {
+        s = stripped;
+    }
+    s
 }
 
-/// 'ZZ' 접미사가 있으면 뗀 이름, 없으면 붙인 이름
+/// 'ZZ' 접미사가 있으면 모두 뗀 이름, 없으면 붙인 이름
 pub fn alt_zz_name(item_name: &str) -> String {
-    if let Some(base) = item_name.strip_suffix("ZZ") {
-        base.to_string()
+    if item_name.ends_with("ZZ") {
+        strip_zz_suffix(item_name).to_string()
     } else {
         format!("{}ZZ", item_name)
     }
@@ -434,9 +438,5 @@ pub fn lookup_price(prices: &std::collections::HashMap<String, i64>, name: &str)
 
 /// 모든 유저가 기본적으로 넘치게 보유하여 구매 가치가 없는 무가치 기본 재료 판별 (원가 0데카 취급)
 pub fn is_zero_cost_material(name: &str) -> bool {
-    let mut s = name.trim();
-    while let Some(stripped) = s.strip_suffix("ZZ") {
-        s = stripped;
-    }
-    s == "세공된 페리도트"
+    strip_zz_suffix(name.trim()) == "세공된 페리도트"
 }

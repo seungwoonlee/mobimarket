@@ -54,6 +54,10 @@ struct RefreshPayload {
 
 enum AppAsyncEvent {
     RefreshCompleted(RefreshPayload),
+    /// Refresh 태스크가 패닉·취소 등으로 비정상 중단되었을 때 기존 연결 상태를 유지한 채 잠금만 해제
+    RefreshAborted {
+        from_retry_popup: bool,
+    },
     SearchCompleted {
         seq: u64,
         keyword: String,
@@ -79,6 +83,7 @@ enum AppAsyncEvent {
     SyncGameFavoritesCompleted {
         added_count: usize,
         total_remote: usize,
+        fav_added: bool,
         error: Option<String>,
     },
 }
@@ -257,30 +262,15 @@ struct RefreshTaskGuard {
     tx: Sender<AppAsyncEvent>,
     ctx: egui::Context,
     from_retry_popup: bool,
-    favorites_seq: u64,
     completed: bool,
 }
 
 impl Drop for RefreshTaskGuard {
     fn drop(&mut self) {
         if !self.completed {
-            let _ = self.tx.send(AppAsyncEvent::RefreshCompleted(RefreshPayload {
-                cli_connected: false,
-                game_running: false,
-                character_info: None,
-                job_name: None,
-                owned_items: None,
-                monitored_items: None,
-                recipes: None,
-                snapshots_grouped: None,
-                favorites: None,
-                favorites_seq: self.favorites_seq,
+            let _ = self.tx.send(AppAsyncEvent::RefreshAborted {
                 from_retry_popup: self.from_retry_popup,
-                craft_status_cache: None,
-                altering_works: None,
-                deca_balance: None,
-                spirit_wing_balance: None,
-            }));
+            });
             self.ctx.request_repaint();
         }
     }
@@ -379,6 +369,18 @@ impl MobiMarketApp {
     fn poll_async_events(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
+                AppAsyncEvent::RefreshAborted { from_retry_popup } => {
+                    let queued_refresh = self.refresh_gate.finish();
+                    if from_retry_popup {
+                        self.is_retrying_connector = false;
+                        if self.show_ai_connector_popup {
+                            self.ai_connector_retry_failed = true;
+                        }
+                    }
+                    if let Some(next_from_retry) = queued_refresh {
+                        self.trigger_refresh(next_from_retry);
+                    }
+                }
                 AppAsyncEvent::RefreshCompleted(payload) => {
                     let queued_refresh = self.refresh_gate.finish();
                     self.cli_connected = payload.cli_connected;
@@ -579,11 +581,19 @@ impl MobiMarketApp {
                 AppAsyncEvent::SyncGameFavoritesCompleted {
                     added_count,
                     total_remote,
+                    fav_added,
                     error,
                 } => {
                     self.is_syncing_game_favorites = false;
                     if let Some(e) = error {
-                        self.game_favorites_sync_msg = Some(format!("동기화 실패: {}", e));
+                        self.game_favorites_sync_msg = Some(if fav_added {
+                            format!("찜 {}건 추가됨 (모니터링 등록 일부 실패: {})", added_count, e)
+                        } else {
+                            format!("동기화 실패: {}", e)
+                        });
+                        if fav_added {
+                            self.trigger_refresh(false);
+                        }
                     } else if total_remote == 0 {
                         self.game_favorites_sync_msg =
                             Some("인게임 마켓 즐겨찾기가 비어 있습니다.".to_string());
@@ -615,17 +625,15 @@ impl MobiMarketApp {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         let favorites_seq = self.favorites_seq;
-        let should_fetch_craft_status = self.craft_status_cache.is_empty()
-            || self
-                .last_craft_status_fetch_at
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
+        let should_fetch_craft_status = self
+            .last_craft_status_fetch_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
 
         tokio::spawn(async move {
             let mut guard = RefreshTaskGuard {
                 tx: tx.clone(),
                 ctx: ctx.clone(),
                 from_retry_popup,
-                favorites_seq,
                 completed: false,
             };
 
@@ -669,10 +677,18 @@ impl MobiMarketApp {
                 }
                 if should_fetch_craft_status {
                     if let Ok(craft_data) = cli.get_craftable_items().await {
-                        let mut status_map = HashMap::new();
+                        let mut status_map: HashMap<String, (bool, Option<String>)> = HashMap::new();
                         for item in craft_data.items {
                             let key = strip_zz_suffix(&item.display_name).to_string();
-                            status_map.insert(key, (item.craftable, item.reason));
+                            // 동일 품목 복수 Variant 존재 시 craftable == true 상태를 우선 보존
+                            status_map
+                                .entry(key)
+                                .and_modify(|existing| {
+                                    if !existing.0 && item.craftable {
+                                        *existing = (true, None);
+                                    }
+                                })
+                                .or_insert((item.craftable, item.reason));
                         }
                         craft_status_cache = Some(status_map);
                     }
@@ -793,16 +809,21 @@ impl MobiMarketApp {
                     }
 
                     let added_count = to_add_favs.len();
+                    let mut fav_added = false;
                     let mut err = None;
                     if let Err(e) = db.add_favorites_batch(to_add_favs).await {
                         err = Some(e.to_string());
-                    } else if let Err(e) = db.add_monitored_items_batch(to_add_mon).await {
-                        err = Some(e.to_string());
+                    } else {
+                        fav_added = added_count > 0;
+                        if let Err(e) = db.add_monitored_items_batch(to_add_mon).await {
+                            err = Some(e.to_string());
+                        }
                     }
 
                     let _ = tx.send(AppAsyncEvent::SyncGameFavoritesCompleted {
                         added_count,
                         total_remote,
+                        fav_added,
                         error: err,
                     });
                 }
@@ -810,6 +831,7 @@ impl MobiMarketApp {
                     let _ = tx.send(AppAsyncEvent::SyncGameFavoritesCompleted {
                         added_count: 0,
                         total_remote: 0,
+                        fav_added: false,
                         error: Some(e),
                     });
                 }
@@ -3750,7 +3772,7 @@ impl MobiMarketApp {
                                         }
                                         if run_cnt > 0 {
                                             if let Some(rem) = min_rem {
-                                                parts.push(format!("진행 {}건(최소 {}초)", run_cnt, rem));
+                                                parts.push(format!("진행 {}건(최소 {})", run_cnt, format_duration_short(rem)));
                                             } else {
                                                 parts.push(format!("진행 {}건", run_cnt));
                                             }
@@ -4155,6 +4177,18 @@ fn snapshots_since<'a>(snaps: &'a [SnapshotRecord], cutoff: &str) -> &'a [Snapsh
     &snaps[snaps.partition_point(|s| s.scraped_at.as_str() < cutoff)..]
 }
 
+/// 초 단위 잔여 시간을 읽기 쉬운 한글 포맷(초 / 분 초 / 시간 분)으로 변환
+fn format_duration_short(secs: i64) -> String {
+    let s = secs.max(0);
+    if s >= 3600 {
+        format!("{}시간 {}분", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}분 {:02}초", s / 60, s % 60)
+    } else {
+        format!("{}초", s)
+    }
+}
+
 /// 확률 수치 표시 헬퍼 (정수면 정수, 소수점이 있으면 소수 1자리 표시)
 fn format_rate(rate: f64) -> String {
     if (rate - rate.round()).abs() < 1e-6 {
@@ -4199,5 +4233,40 @@ mod tests {
         let ids: Vec<i64> = snapshots_since(&snaps, "2026-12-01 10:00:00").iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![2, 3]);
         assert!(snapshots_since(&snaps, "2027-01-01 00:00:00").is_empty());
+    }
+
+    #[test]
+    fn strip_zz_and_alt_zz_handle_multiple_suffixes() {
+        assert_eq!(strip_zz_suffix("검ZZ"), "검");
+        assert_eq!(strip_zz_suffix("검ZZZZ"), "검");
+        assert_eq!(strip_zz_suffix("검"), "검");
+        assert_eq!(alt_zz_name("검ZZZZ"), "검");
+        assert_eq!(alt_zz_name("검"), "검ZZ");
+    }
+
+    #[test]
+    fn format_duration_short_formats_readable_units() {
+        assert_eq!(format_duration_short(45), "45초");
+        assert_eq!(format_duration_short(125), "2분 05초");
+        assert_eq!(format_duration_short(3720), "1시간 2분");
+    }
+
+    #[test]
+    fn refresh_task_guard_sends_aborted_when_dropped_incomplete() {
+        let (tx, rx) = mpsc::channel();
+        {
+            let _guard = RefreshTaskGuard {
+                tx,
+                ctx: egui::Context::default(),
+                from_retry_popup: true,
+                completed: false,
+            };
+        }
+        match rx.try_recv().expect("RefreshAborted 이벤트 수신 필수") {
+            AppAsyncEvent::RefreshAborted { from_retry_popup } => {
+                assert!(from_retry_popup);
+            }
+            _ => panic!("RefreshCompleted가 아닌 RefreshAborted여야 합니다"),
+        }
     }
 }

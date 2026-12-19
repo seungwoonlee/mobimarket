@@ -167,9 +167,9 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
             if not math.isfinite(succ_rate):
                 raise ValueError("success_override는 유한한 숫자여야 합니다.")
 
-        # 0~1 vs 0~100 정규화
-        norm_succ = succ_rate * 100.0 if 0.0 < succ_rate <= 1.0 else succ_rate
-        norm_crit = crit_rate * 100.0 if 0.0 < crit_rate <= 1.0 else crit_rate
+        # Rust 코어(calculator/mod.rs)와 동일하게 백분율(0.0~100.0) 기준 통일 (<= 1.0 자동 ×100 휴리스틱 제거)
+        norm_succ = max(0.0, min(100.0, succ_rate))
+        norm_crit = max(0.0, min(100.0, crit_rate))
 
         try:
             raw_ingredients = json.loads(ing_json)
