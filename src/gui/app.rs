@@ -2,7 +2,10 @@ use crate::calculator::{
     AllRecipeComparisonRow, CraftCalculationResult, CraftCalculator, MaterialProfitCalculator,
     MaterialProfitRow,
 };
-use crate::cli::models::{MarketRow, OwnedItem};
+use crate::cli::models::{
+    craft_reason_label, find_currency_amount, AlteringWorksResponse, MarketPriceDetail, MarketRow,
+    OwnedItem,
+};
 use crate::cli::CliClient;
 use crate::collector::Collector;
 use crate::config::{
@@ -43,6 +46,10 @@ struct RefreshPayload {
     favorites: Option<HashSet<String>>,
     favorites_seq: u64,
     from_retry_popup: bool,
+    craft_status_cache: Option<HashMap<String, (bool, Option<String>)>>,
+    altering_works: Option<AlteringWorksResponse>,
+    deca_balance: Option<i64>,
+    spirit_wing_balance: Option<i64>,
 }
 
 enum AppAsyncEvent {
@@ -63,6 +70,16 @@ enum AppAsyncEvent {
     },
     MonitoredMutated {
         select_item: Option<String>,
+    },
+    PriceDetailCompleted {
+        seq: u64,
+        item_name: String,
+        result: Result<MarketPriceDetail, String>,
+    },
+    SyncGameFavoritesCompleted {
+        added_count: usize,
+        total_remote: usize,
+        error: Option<String>,
     },
 }
 
@@ -182,6 +199,21 @@ pub struct MobiMarketApp {
     material_profit_cache: Vec<MaterialProfitRow>,
     material_profit_dirty: bool,
 
+    // [v1.3.0 신규 CLI 연동 상태]
+    craft_status_cache: HashMap<String, (bool, Option<String>)>,
+    last_craft_status_fetch_at: Option<std::time::Instant>,
+    altering_works: Option<AlteringWorksResponse>,
+    deca_balance: Option<i64>,
+    spirit_wing_balance: Option<i64>,
+    price_detail_item: String,
+    price_detail_result: Option<MarketPriceDetail>,
+    price_detail_error: Option<String>,
+    is_loading_price_detail: bool,
+    price_detail_seq: u64,
+    last_price_detail_fetch_at: Option<std::time::Instant>,
+    is_syncing_game_favorites: bool,
+    game_favorites_sync_msg: Option<String>,
+
     // 레시피 및 가공 재료 캐시 (프레임 렌더링 성능 최적화)
     recipe_materials_cache: Vec<String>,
 
@@ -244,6 +276,10 @@ impl Drop for RefreshTaskGuard {
                 favorites: None,
                 favorites_seq: self.favorites_seq,
                 from_retry_popup: self.from_retry_popup,
+                craft_status_cache: None,
+                altering_works: None,
+                deca_balance: None,
+                spirit_wing_balance: None,
             }));
             self.ctx.request_repaint();
         }
@@ -307,6 +343,19 @@ impl MobiMarketApp {
             selected_material_name: None,
             material_profit_cache: Vec::new(),
             material_profit_dirty: true,
+            craft_status_cache: HashMap::new(),
+            last_craft_status_fetch_at: None,
+            altering_works: None,
+            deca_balance: None,
+            spirit_wing_balance: None,
+            price_detail_item: String::new(),
+            price_detail_result: None,
+            price_detail_error: None,
+            is_loading_price_detail: false,
+            price_detail_seq: 0,
+            last_price_detail_fetch_at: None,
+            is_syncing_game_favorites: false,
+            game_favorites_sync_msg: None,
             recipe_materials_cache: crate::config::GROUP_MATERIALS.iter().map(|s| s.to_string()).collect(),
             show_ai_connector_popup: false,
             has_shown_ai_connector_popup: false,
@@ -444,6 +493,20 @@ impl MobiMarketApp {
                         }
                     }
 
+                    if let Some(status_map) = payload.craft_status_cache {
+                        self.craft_status_cache = status_map;
+                        self.last_craft_status_fetch_at = Some(std::time::Instant::now());
+                    }
+                    if let Some(works) = payload.altering_works {
+                        self.altering_works = Some(works);
+                    }
+                    if let Some(deca) = payload.deca_balance {
+                        self.deca_balance = Some(deca);
+                    }
+                    if let Some(wings) = payload.spirit_wing_balance {
+                        self.spirit_wing_balance = Some(wings);
+                    }
+
                     self.recalculate_cost();
                     self.recalculate_all_recipes();
 
@@ -492,6 +555,51 @@ impl MobiMarketApp {
                     }
                     self.trigger_refresh(false);
                 }
+                AppAsyncEvent::PriceDetailCompleted {
+                    seq,
+                    item_name,
+                    result,
+                } => {
+                    if seq != self.price_detail_seq {
+                        continue;
+                    }
+                    self.is_loading_price_detail = false;
+                    self.price_detail_item = item_name;
+                    match result {
+                        Ok(detail) => {
+                            self.price_detail_result = Some(detail);
+                            self.price_detail_error = None;
+                        }
+                        Err(e) => {
+                            self.price_detail_result = None;
+                            self.price_detail_error = Some(e);
+                        }
+                    }
+                }
+                AppAsyncEvent::SyncGameFavoritesCompleted {
+                    added_count,
+                    total_remote,
+                    error,
+                } => {
+                    self.is_syncing_game_favorites = false;
+                    if let Some(e) = error {
+                        self.game_favorites_sync_msg = Some(format!("동기화 실패: {}", e));
+                    } else if total_remote == 0 {
+                        self.game_favorites_sync_msg =
+                            Some("인게임 마켓 즐겨찾기가 비어 있습니다.".to_string());
+                    } else if added_count == 0 {
+                        self.game_favorites_sync_msg = Some(format!(
+                            "이미 모두 동기화됨 (인게임 {}건 확인)",
+                            total_remote
+                        ));
+                    } else {
+                        self.game_favorites_sync_msg = Some(format!(
+                            "인게임 즐겨찾기 {}건 새로 추가됨 (총 {}건 확인)",
+                            added_count, total_remote
+                        ));
+                        self.trigger_refresh(false);
+                    }
+                }
             }
         }
     }
@@ -507,6 +615,10 @@ impl MobiMarketApp {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         let favorites_seq = self.favorites_seq;
+        let should_fetch_craft_status = self.craft_status_cache.is_empty()
+            || self
+                .last_craft_status_fetch_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
 
         tokio::spawn(async move {
             let mut guard = RefreshTaskGuard {
@@ -533,6 +645,10 @@ impl MobiMarketApp {
             let mut character_info: Option<String> = None;
             let mut job_name: Option<String> = None;
             let mut owned_items = None;
+            let mut craft_status_cache: Option<HashMap<String, (bool, Option<String>)>> = None;
+            let mut altering_works: Option<AlteringWorksResponse> = None;
+            let mut deca_balance: Option<i64> = None;
+            let mut spirit_wing_balance: Option<i64> = None;
 
             if cli_connected {
                 if let Ok(info) = cli.get_my_info().await {
@@ -543,6 +659,23 @@ impl MobiMarketApp {
                 }
                 if let Ok(items) = cli.get_items().await {
                     owned_items = Some(items);
+                }
+                if let Ok(currencies) = cli.get_currencies().await {
+                    deca_balance = find_currency_amount(&currencies, "데카");
+                    spirit_wing_balance = find_currency_amount(&currencies, "정령의 날개");
+                }
+                if let Ok(works) = cli.get_altering_works().await {
+                    altering_works = Some(works);
+                }
+                if should_fetch_craft_status {
+                    if let Ok(craft_data) = cli.get_craftable_items().await {
+                        let mut status_map = HashMap::new();
+                        for item in craft_data.items {
+                            let key = strip_zz_suffix(&item.display_name).to_string();
+                            status_map.insert(key, (item.craftable, item.reason));
+                        }
+                        craft_status_cache = Some(status_map);
+                    }
                 }
             }
 
@@ -564,7 +697,123 @@ impl MobiMarketApp {
                 favorites,
                 favorites_seq,
                 from_retry_popup,
+                craft_status_cache,
+                altering_works,
+                deca_balance,
+                spirit_wing_balance,
             }));
+            ctx.request_repaint();
+        });
+    }
+
+    /// 현재 선택 품목의 상세 호가 3단계 & 최근 평균 거래가 조회 (1초당 1회 rate limit 보호)
+    pub fn fetch_price_detail(&mut self, item_name: &str) {
+        if !self.cli_connected {
+            self.price_detail_error = Some("게임 AI 커넥터가 연결되어 있지 않습니다.".to_string());
+            return;
+        }
+        if let Some(last) = self.last_price_detail_fetch_at {
+            if last.elapsed() < std::time::Duration::from_millis(1100) {
+                self.price_detail_error =
+                    Some("호가 조회는 1초당 1회만 가능합니다. 잠시 후 다시 시도해 주세요.".to_string());
+                return;
+            }
+        }
+
+        self.price_detail_seq = self.price_detail_seq.wrapping_add(1);
+        let seq = self.price_detail_seq;
+        let name = item_name.to_string();
+        self.price_detail_item = name.clone();
+        self.is_loading_price_detail = true;
+        self.price_detail_error = None;
+        self.last_price_detail_fetch_at = Some(std::time::Instant::now());
+
+        let cli = self.cli.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+
+        tokio::spawn(async move {
+            let result = cli.get_market_price_detail(&name, None, None, None).await;
+            let _ = tx.send(AppAsyncEvent::PriceDetailCompleted {
+                seq,
+                item_name: name,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// 인게임 마켓 즐겨찾기 목록을 로컬 찜 & 모니터링 목록으로 단방향 병합 동기화 (ZZ 중복 방지)
+    pub fn sync_game_favorites(&mut self) {
+        if !self.cli_connected {
+            self.game_favorites_sync_msg =
+                Some("게임 AI 커넥터 연결 후 동기화할 수 있습니다.".to_string());
+            return;
+        }
+        if self.is_syncing_game_favorites {
+            return;
+        }
+
+        self.is_syncing_game_favorites = true;
+        self.game_favorites_sync_msg = Some("인게임 즐겨찾기 확인 중...".to_string());
+        self.favorites_seq = self.favorites_seq.wrapping_add(1);
+
+        let cli = self.cli.clone();
+        let db = self.db.clone();
+        let existing_favs = self.favorites.clone();
+        let existing_mon: HashSet<String> = self
+            .monitored_items
+            .iter()
+            .map(|m| strip_zz_suffix(m).to_string())
+            .collect();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+
+        tokio::spawn(async move {
+            match cli.get_market_favorites().await {
+                Ok(res) => {
+                    let total_remote = res.rows.len();
+                    let mut to_add_favs = Vec::new();
+                    let mut to_add_mon = Vec::new();
+                    let mut seen_add = HashSet::new();
+
+                    for row in res.rows {
+                        let name = row.display_name;
+                        let alt = alt_zz_name(&name);
+                        let norm = strip_zz_suffix(&name).to_string();
+                        if !existing_favs.contains(&name)
+                            && !existing_favs.contains(&alt)
+                            && seen_add.insert(norm.clone())
+                        {
+                            to_add_favs.push(name.clone());
+                            if !existing_mon.contains(&norm) {
+                                to_add_mon.push((name, "사용자 추가".to_string()));
+                            }
+                        }
+                    }
+
+                    let added_count = to_add_favs.len();
+                    let mut err = None;
+                    if let Err(e) = db.add_favorites_batch(to_add_favs).await {
+                        err = Some(e.to_string());
+                    } else if let Err(e) = db.add_monitored_items_batch(to_add_mon).await {
+                        err = Some(e.to_string());
+                    }
+
+                    let _ = tx.send(AppAsyncEvent::SyncGameFavoritesCompleted {
+                        added_count,
+                        total_remote,
+                        error: err,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppAsyncEvent::SyncGameFavoritesCompleted {
+                        added_count: 0,
+                        total_remote: 0,
+                        error: Some(e),
+                    });
+                }
+            }
             ctx.request_repaint();
         });
     }
@@ -1175,10 +1424,14 @@ impl eframe::App for MobiMarketApp {
                         .strong()
                         .color(Color32::from_rgb(255, 215, 80)),
                 );
+                let mat_tab_label = match self.altering_works.as_ref().map(|w| w.completed_count) {
+                    Some(cnt) if cnt > 0 => format!("  💰 [데카벌이] 제작재료 (완료 {}건)  ", cnt),
+                    _ => "  💰 [데카벌이] 제작재료 데카벌이  ".to_string(),
+                };
                 ui.selectable_value(
                     &mut self.active_tab,
                     MainTab::MaterialProfit,
-                    RichText::new("  💰 [데카벌이] 제작재료 데카벌이  ")
+                    RichText::new(mat_tab_label)
                         .size(15.0)
                         .strong()
                         .color(Color32::from_rgb(120, 230, 140)),
@@ -1202,6 +1455,8 @@ impl eframe::App for MobiMarketApp {
             || self.is_searching_market
             || self.is_calculating_all
             || self.is_retrying_connector
+            || self.is_loading_price_detail
+            || self.is_syncing_game_favorites
         {
             200
         } else {
@@ -1947,6 +2202,123 @@ impl MobiMarketApp {
                 ui.add_space(6.0);
                 ui.separator();
 
+                // v1.3.0: 상세 호가 3단계 & 최근 평균 거래가 (온디맨드 조회, 1초당 1회 제한)
+                if strip_zz_suffix(&self.price_detail_item) != strip_zz_suffix(&self.selected_item) {
+                    self.price_detail_seq = self.price_detail_seq.wrapping_add(1);
+                    self.price_detail_item = self.selected_item.clone();
+                    self.price_detail_result = None;
+                    self.price_detail_error = None;
+                    self.is_loading_price_detail = false;
+                }
+
+                ui.horizontal(|ui| {
+                    let btn_label = if self.is_loading_price_detail {
+                        "호가 조회 중..."
+                    } else {
+                        "🔍 호가 상세 / 평균가 조회"
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.is_loading_price_detail,
+                            egui::Button::new(RichText::new(btn_label).size(12.0).strong()),
+                        )
+                        .on_hover_text("인게임 거래소의 최근 평균 거래가와 최저 3단계 호가·수량을 조회합니다 (1초당 1회)")
+                        .clicked()
+                    {
+                        let target = self.selected_item.clone();
+                        self.fetch_price_detail(&target);
+                    }
+                    if let Some(err) = &self.price_detail_error {
+                        ui.label(RichText::new(err).size(11.0).color(Color32::LIGHT_RED));
+                    }
+                });
+
+                if let Some(detail) = &self.price_detail_result {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(24, 30, 40))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 74, 98)))
+                        .rounding(6.0)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(avg) = detail.average_unit_price {
+                                    ui.label(
+                                        RichText::new(format!("평균 거래가: {} 데카", format_number(avg)))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::from_rgb(130, 210, 255)),
+                                    );
+                                    if let Some(min_ask) = detail.min_ask_unit_price {
+                                        if avg > 0 {
+                                            let diff_pct = ((min_ask - avg) as f64 / avg as f64) * 100.0;
+                                            let (tag, color) = if diff_pct <= -5.0 {
+                                                (format!("{:+.1}% 저평가", diff_pct), Color32::from_rgb(100, 235, 120))
+                                            } else if diff_pct >= 5.0 {
+                                                (format!("{:+.1}% 고평가", diff_pct), Color32::from_rgb(255, 130, 130))
+                                            } else {
+                                                (format!("{:+.1}% 적정", diff_pct), Color32::from_rgb(250, 200, 90))
+                                            };
+                                            ui.label(RichText::new(tag).size(11.5).strong().color(color));
+                                        }
+                                    }
+                                }
+                                if let (Some(min_a), Some(max_a)) = (detail.min_ask_unit_price, detail.max_ask_unit_price) {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "| 매물 범위: {} ~ {} 데카",
+                                            format_number(min_a),
+                                            format_number(max_a)
+                                        ))
+                                        .size(11.5)
+                                        .color(Color32::LIGHT_GRAY),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("| 현재 매물 품절")
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(255, 160, 100)),
+                                    );
+                                }
+                            });
+
+                            if !detail.price_tiers.is_empty() {
+                                ui.add_space(4.0);
+                                egui::Grid::new("price_detail_tiers_grid")
+                                    .striped(true)
+                                    .spacing([18.0, 2.0])
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("호가 단계").size(11.0).color(Color32::GRAY));
+                                        ui.label(RichText::new("단가 (데카)").size(11.0).color(Color32::GRAY));
+                                        ui.label(RichText::new("수량").size(11.0).color(Color32::GRAY));
+                                        ui.label(RichText::new("구간 소계").size(11.0).color(Color32::GRAY));
+                                        ui.end_row();
+
+                                        for (i, tier) in detail.price_tiers.iter().enumerate() {
+                                            ui.label(RichText::new(format!("{}순위", i + 1)).size(11.0));
+                                            ui.label(
+                                                RichText::new(format_number(tier.unit_price))
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(255, 200, 80)),
+                                            );
+                                            ui.label(RichText::new(format!("{}개", format_number(tier.count))).size(11.0));
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} 데카",
+                                                    format_number(tier.unit_price.saturating_mul(tier.count))
+                                                ))
+                                                .size(11.0)
+                                                .color(Color32::LIGHT_GRAY),
+                                            );
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+                        });
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+
                 // 하단: 최근 스냅샷 히스토리 테이블 (ZZ 호환 get_filtered_snapshots 적용)
                 ui.label(
                     RichText::new(format!("최근 최저가 수집 기록 - {}", self.selected_item))
@@ -2236,6 +2608,30 @@ impl MobiMarketApp {
                             ))
                             .color(Color32::GRAY),
                         );
+
+                        if let Some((craftable, reason)) =
+                            self.craft_status_cache.get(strip_zz_suffix(&recipe.display_name))
+                        {
+                            if *craftable {
+                                ui.label(
+                                    RichText::new("[제작 가능]")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(100, 235, 120)),
+                                );
+                            } else {
+                                let label = reason
+                                    .as_deref()
+                                    .map(craft_reason_label)
+                                    .unwrap_or("조건 미충족");
+                                ui.label(
+                                    RichText::new(format!("[제작 불가: {}]", label))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(255, 145, 110)),
+                                );
+                            }
+                        }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
@@ -3060,7 +3456,7 @@ impl MobiMarketApp {
                     0.0
                 };
 
-                ui.columns(3, |cols| {
+                ui.columns(4, |cols| {
                     cols[0].group(|ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new("⭐ 찜한 목표 장비 수").size(12.0).color(Color32::from_rgb(255, 215, 80)));
@@ -3079,6 +3475,56 @@ impl MobiMarketApp {
                         ui.label(RichText::new(format!("{} 데카 (-{:.1}%)", format_number(total_optimal_cost), saving_ratio)).size(18.0).strong().color(Color32::from_rgb(100, 235, 120)));
                         ui.label(RichText::new(format!("바닥권 매수 시 약 {} 데카 절약 가능", format_number(saving_potential))).size(10.0).color(Color32::GRAY));
                     });
+                    cols[3].group(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("💳 보유 데카 잔액").size(12.0).color(Color32::from_rgb(130, 210, 255)));
+                        if let Some(deca) = self.deca_balance {
+                            ui.label(
+                                RichText::new(format!("{} 데카", format_number(deca)))
+                                    .size(18.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(130, 210, 255)),
+                            );
+                            let diff = deca - total_current_cost;
+                            let (diff_text, diff_color) = if diff >= 0 {
+                                (
+                                    format!("현재 견적 대비 +{} 데카 여유", format_number(diff)),
+                                    Color32::from_rgb(100, 235, 120),
+                                )
+                            } else {
+                                (
+                                    format!("현재 견적 대비 {} 데카 부족", format_number(-diff)),
+                                    Color32::from_rgb(255, 130, 130),
+                                )
+                            };
+                            ui.label(RichText::new(diff_text).size(10.0).color(diff_color));
+                        } else {
+                            ui.label(RichText::new("미연동").size(18.0).strong().color(Color32::GRAY));
+                            ui.label(RichText::new("AI 커넥터 연결 시 자동 조회").size(10.0).color(Color32::GRAY));
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let sync_btn_text = if self.is_syncing_game_favorites {
+                        "인게임 즐겨찾기 동기화 중..."
+                    } else {
+                        "🔄 인게임 즐겨찾기 동기화"
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.is_syncing_game_favorites,
+                            egui::Button::new(RichText::new(sync_btn_text).size(12.0).strong()),
+                        )
+                        .on_hover_text("인게임 마켓 즐겨찾기 목록을 MobiMarket 찜 및 모니터링 목록에 단방향 병합합니다")
+                        .clicked()
+                    {
+                        self.sync_game_favorites();
+                    }
+                    if let Some(msg) = &self.game_favorites_sync_msg {
+                        ui.label(RichText::new(msg).size(11.5).color(Color32::from_rgb(170, 210, 255)));
+                    }
                 });
 
                 ui.add_space(10.0);
@@ -3258,6 +3704,71 @@ impl MobiMarketApp {
                             });
                         });
                     });
+
+                // v1.3.0: 인게임 가공 대기열 요약 배너 (get_altering_works)
+                if let Some(works) = &self.altering_works {
+                    if !works.works.is_empty() {
+                        ui.add_space(6.0);
+                        let mut by_facility: std::collections::BTreeMap<&str, (usize, usize, Option<i64>)> =
+                            std::collections::BTreeMap::new();
+                        for w in &works.works {
+                            let entry = by_facility
+                                .entry(w.facility_name.as_str())
+                                .or_insert((0, 0, None));
+                            if w.is_completed {
+                                entry.0 += 1;
+                            } else {
+                                entry.1 += 1;
+                                entry.2 = Some(
+                                    entry
+                                        .2
+                                        .map_or(w.remaining_seconds, |m| m.min(w.remaining_seconds)),
+                                );
+                            }
+                        }
+
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(26, 36, 48))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(70, 130, 180)))
+                            .rounding(6.0)
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "🏭 가공 대기열 현황 (수령 가능 {}건):",
+                                            works.completed_count
+                                        ))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(120, 230, 140)),
+                                    );
+                                    for (facility, (done_cnt, run_cnt, min_rem)) in by_facility {
+                                        let mut parts = Vec::new();
+                                        if done_cnt > 0 {
+                                            parts.push(format!("완료 {}건", done_cnt));
+                                        }
+                                        if run_cnt > 0 {
+                                            if let Some(rem) = min_rem {
+                                                parts.push(format!("진행 {}건(최소 {}초)", run_cnt, rem));
+                                            } else {
+                                                parts.push(format!("진행 {}건", run_cnt));
+                                            }
+                                        }
+                                        ui.label(
+                                            RichText::new(format!("[{}: {}]", facility, parts.join(", ")))
+                                                .size(11.5)
+                                                .color(if done_cnt > 0 {
+                                                    Color32::from_rgb(255, 220, 100)
+                                                } else {
+                                                    Color32::LIGHT_GRAY
+                                                }),
+                                        );
+                                    }
+                                });
+                            });
+                    }
+                }
 
                 ui.add_space(8.0);
 

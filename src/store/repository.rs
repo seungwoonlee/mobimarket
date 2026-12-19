@@ -797,6 +797,28 @@ impl Database {
         .await
     }
 
+    /// 관심 장비/아이템 찜(Favorites) 배치 추가 (단일 트랜잭션, 기존 항목 보존)
+    pub async fn add_favorites_batch(&self, items: Vec<String>) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now_local = local_now_str();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO favorites (item_name, created_at) VALUES (?1, ?2)",
+                )?;
+                for item_name in items {
+                    stmt.execute(params![item_name, &now_local])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// 관심 장비/아이템 찜(Favorites) 제거
     pub async fn remove_favorite(&self, item_name: &str) -> Result<()> {
         let item_name = item_name.to_string();

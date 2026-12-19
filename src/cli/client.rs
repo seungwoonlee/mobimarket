@@ -188,4 +188,85 @@ impl CliClient {
         serde_json::from_str::<Vec<OwnedItem>>(&stdout)
             .map_err(|e| format!("get_items JSON 파싱 실패: {} (출력 길이: {})", e, stdout.len()))
     }
+
+    /// 인게임 마켓 즐겨찾기 목록 조회 (get_market_prices {"favorites": true})
+    pub async fn get_market_favorites(&self) -> Result<FavoriteMarketResponse, String> {
+        let body = r#"{"favorites":true}"#;
+        let stdout = self
+            .run_cli_stdout(&["get_market_prices", body], "get_market_favorites")
+            .await?;
+        serde_json::from_str::<FavoriteMarketResponse>(&stdout).map_err(|e| {
+            format!(
+                "get_market_favorites JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
+    }
+
+    /// 단일 품목 상세 호가 3단계 및 최근 평균 거래가 조회 (get_market_price_detail, 1초당 1회 제한)
+    pub async fn get_market_price_detail(
+        &self,
+        display_name: &str,
+        rarity: Option<&str>,
+        star: Option<i64>,
+        season: Option<&str>,
+    ) -> Result<MarketPriceDetail, String> {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "displayName".to_string(),
+            serde_json::Value::String(display_name.to_string()),
+        );
+        if let Some(r) = rarity {
+            map.insert("rarity".to_string(), serde_json::Value::String(r.to_string()));
+        }
+        if let Some(s) = star {
+            map.insert("star".to_string(), serde_json::Value::Number(s.into()));
+        }
+        if let Some(sn) = season {
+            map.insert(
+                "season".to_string(),
+                serde_json::Value::String(sn.to_string()),
+            );
+        }
+        let body = serde_json::Value::Object(map).to_string();
+        let stdout = self
+            .run_cli_stdout(&["get_market_price_detail", &body], "get_market_price_detail")
+            .await?;
+        serde_json::from_str::<MarketPriceDetail>(&stdout).map_err(|e| {
+            format!(
+                "get_market_price_detail JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
+    }
+
+    /// 진행 중 / 완료된 가공 대기열 조회 (get_altering_works)
+    pub async fn get_altering_works(&self) -> Result<AlteringWorksResponse, String> {
+        let stdout = self
+            .run_cli_stdout(&["get_altering_works"], "get_altering_works")
+            .await?;
+        serde_json::from_str::<AlteringWorksResponse>(&stdout).map_err(|e| {
+            format!(
+                "get_altering_works JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
+    }
+
+    /// 주요 재화 잔액 조회 (get_currencies: 데카, 정령의 날개 등)
+    pub async fn get_currencies(&self) -> Result<Vec<CurrencyEntry>, String> {
+        let stdout = self
+            .run_cli_stdout(&["get_currencies"], "get_currencies")
+            .await?;
+        serde_json::from_str::<Vec<CurrencyEntry>>(&stdout).map_err(|e| {
+            format!(
+                "get_currencies JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
+    }
 }
