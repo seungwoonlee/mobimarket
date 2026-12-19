@@ -135,7 +135,7 @@ impl MaterialProfitCalculator {
         let (strategy_label, strategy_code) = match (profit_primary, profit_secondary) {
             (Some(p1), Some(p2)) => {
                 if p1 < 0 && p2 > 0 {
-                    ("⚠️ 직구매 적자 (자체 가공 필수)", 2)
+                    ("⚠️ 직구매 적자 (자체 가공 필수)", 1)
                 } else if p1 < 0 && p2 <= 0 {
                     ("⚠️ 전 구간 적자 주의", 1)
                 } else if p2 >= HONEY_PROFIT_THRESHOLD {
