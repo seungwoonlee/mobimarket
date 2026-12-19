@@ -17,6 +17,8 @@ MobiMarket 프로젝트의 SQLite 시세 데이터베이스(`mobi_market.db`)를
 ## 사용 방법
 
 - **Antigravity 연동**: `plugin.json`이 포함된 `plugins/mobimarket/` 디렉토리를 Antigravity Customization 플러그인으로 등록합니다.
+  - `plugin.json`의 `args` 경로는 저장소 루트 기준(`plugins/mobimarket/server.py`)으로 지정되어 있으므로, 작업 디렉토리를 저장소 루트로 유지하거나 절대 경로로 지정해 실행하세요.
+  - DB 경로를 명시하려면 `MOBIMARKET_DB_PATH` 환경 변수를 설정합니다.
 - **독립 실행 테스트**:
   ```bash
   python plugins/mobimarket/server.py

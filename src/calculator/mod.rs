@@ -4,7 +4,7 @@ pub use material_profit::{MaterialProfitCalculator, MaterialProfitRow};
 
 use crate::cli::models::OwnedItem;
 use crate::cli::CraftIngredient;
-use crate::config::{alt_zz_name, format_number, is_zero_cost_material, MARKET_FEE_RATE};
+use crate::config::{format_number, is_zero_cost_material, lookup_price, strip_zz_suffix, MARKET_FEE_RATE};
 use crate::store::{Database, RecipeRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,13 +85,6 @@ pub struct CraftCalculator {
     db: Database,
 }
 
-fn lookup_price(prices: &HashMap<String, i64>, name: &str) -> Option<i64> {
-    prices
-        .get(name)
-        .or_else(|| prices.get(&alt_zz_name(name)))
-        .copied()
-}
-
 fn calc_sell_net(gross: i64) -> i64 {
     if gross <= 0 {
         0
@@ -163,7 +156,7 @@ impl CraftCalculator {
 
         let mut rows = Vec::with_capacity(recipes.len());
         for recipe in recipes {
-            if let Ok(res) = Self::calculate_from_price_map(
+            match Self::calculate_from_price_map(
                 recipe,
                 craft_count,
                 owned_items,
@@ -172,35 +165,40 @@ impl CraftCalculator {
                 consider_critical,
                 &price_map,
             ) {
-                let status_code = if res.has_missing_prices || res.craft_advantage_over_sell_buy.is_none() {
-                    0
-                } else if res.can_buy_with_used_owned {
-                    3
-                } else if res.craft_advantage_over_sell_buy.is_some_and(|adv| adv < 0) {
-                    2
-                } else if res.craft_advantage_over_sell_buy.is_some_and(|adv| adv > 0) {
-                    1
-                } else {
-                    0
-                };
+                Ok(res) => {
+                    let status_code = if res.has_missing_prices || res.craft_advantage_over_sell_buy.is_none() {
+                        0
+                    } else if res.can_buy_with_used_owned {
+                        3
+                    } else if res.craft_advantage_over_sell_buy.is_some_and(|adv| adv < 0) {
+                        2
+                    } else if res.craft_advantage_over_sell_buy.is_some_and(|adv| adv > 0) {
+                        1
+                    } else {
+                        0
+                    };
 
-                rows.push(AllRecipeComparisonRow {
-                    display_name: res.display_name,
-                    produced_quantity: res.produced_quantity,
-                    product_total_market_price: res.product_total_market_price,
-                    total_material_cost: res.total_material_cost,
-                    user_inventory_gap_cost: res.user_inventory_gap_cost,
-                    owned_materials_sell_net: res.owned_materials_sell_net,
-                    all_owned_materials_sell_net: res.all_owned_materials_sell_net,
-                    buy_after_selling_net_cost: res.buy_after_selling_net_cost,
-                    can_buy_with_used_owned: res.can_buy_with_used_owned,
-                    can_buy_with_all_owned: res.can_buy_with_all_owned,
-                    owned_sell_surplus: res.owned_sell_surplus,
-                    craft_advantage_over_sell_buy: res.craft_advantage_over_sell_buy,
-                    has_missing_prices: res.has_missing_prices,
-                    recommendation: res.recommendation,
-                    status_code,
-                });
+                    rows.push(AllRecipeComparisonRow {
+                        display_name: res.display_name,
+                        produced_quantity: res.produced_quantity,
+                        product_total_market_price: res.product_total_market_price,
+                        total_material_cost: res.total_material_cost,
+                        user_inventory_gap_cost: res.user_inventory_gap_cost,
+                        owned_materials_sell_net: res.owned_materials_sell_net,
+                        all_owned_materials_sell_net: res.all_owned_materials_sell_net,
+                        buy_after_selling_net_cost: res.buy_after_selling_net_cost,
+                        can_buy_with_used_owned: res.can_buy_with_used_owned,
+                        can_buy_with_all_owned: res.can_buy_with_all_owned,
+                        owned_sell_surplus: res.owned_sell_surplus,
+                        craft_advantage_over_sell_buy: res.craft_advantage_over_sell_buy,
+                        has_missing_prices: res.has_missing_prices,
+                        recommendation: res.recommendation,
+                        status_code,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("레시피 계산 실패({}): {}", recipe.display_name, e);
+                }
             }
         }
         Ok(rows)
@@ -224,23 +222,15 @@ impl CraftCalculator {
             .map_err(|e| format!("재료 JSON 파싱 실패: {}", e))?;
 
         let prod_per_craft = recipe.produced_per_craft.max(1);
-        let produced_quantity = prod_per_craft * craft_count;
+        let produced_quantity = prod_per_craft.saturating_mul(craft_count);
 
         // 완제품 최저 매물가 조회
         let product_unit_min_price = lookup_price(prices, &recipe.display_name);
-        let product_total_market_price = product_unit_min_price.map(|p| p * produced_quantity);
+        let product_total_market_price = product_unit_min_price.map(|p| p.saturating_mul(produced_quantity));
 
-        // 1. 성공률 / 대성공률 정규화 (CLI는 100.0, 90.0, 12.0 등 백분율로 반환)
-        let norm_succ = if recipe.success_rate > 0.0 && recipe.success_rate <= 1.0 {
-            recipe.success_rate * 100.0
-        } else {
-            recipe.success_rate
-        };
-        let norm_crit = if recipe.critical_success_rate > 0.0 && recipe.critical_success_rate <= 1.0 {
-            recipe.critical_success_rate * 100.0
-        } else {
-            recipe.critical_success_rate
-        };
+        // 1. 성공률 / 대성공률 (CLI/DB는 백분율 0.0~100.0 기준 — <= 1.0 자동 ×100 휴리스틱 제거)
+        let norm_succ = recipe.success_rate.clamp(0.0, 100.0);
+        let norm_crit = recipe.critical_success_rate.clamp(0.0, 100.0);
 
         // 2. 1회 시도당 완제품 산출 기대량 E 계산 (대성공은 성공 시 +1개 추가 산출)
         let p_s = if consider_success {
@@ -267,7 +257,7 @@ impl CraftCalculator {
         let mut breakdown = Vec::new();
 
         for ing in raw_ingredients {
-            let total_req_base = ing.required * craft_count;
+            let total_req_base = ing.required.saturating_mul(craft_count);
             // 금액은 소수 기대값(qty)으로, 화면에 보이는 개수(expected_req)만 올림
             let qty = if consider_success || consider_critical {
                 (ing.required as f64) * expected_attempts
@@ -276,13 +266,13 @@ impl CraftCalculator {
             };
             let expected_req = (qty - 1e-9).ceil() as i64; // 부동소수 오차로 1개 더 올라가지 않도록
 
-            let ing_norm = ing.display_name.trim_end_matches("ZZ");
+            let ing_norm = strip_zz_suffix(&ing.display_name);
             let mut bag_count: i64 = 0;
             let mut char_storage_count: i64 = 0;
             let mut account_storage_count: i64 = 0;
 
             for item in owned_items {
-                if item.is_locked || item.display_name.trim_end_matches("ZZ") != ing_norm {
+                if item.is_locked || strip_zz_suffix(&item.display_name) != ing_norm {
                     continue;
                 }
                 match item.location.as_str() {
@@ -317,7 +307,7 @@ impl CraftCalculator {
             let ing_gap_cost = unit_price.map(|p| money(p, (qty - total_owned as f64).max(0.0)));
             let ing_sell_gross = unit_price.map(|p| money(p, qty.min(total_owned as f64)));
             let ing_sell_net = ing_sell_gross.map(calc_sell_net);
-            let ing_all_owned_net = unit_price.map(|p| calc_sell_net(p * total_owned));
+            let ing_all_owned_net = unit_price.map(|p| calc_sell_net(p.saturating_mul(total_owned)));
 
             if let Some(cost) = ing_total_cost {
                 total_material_cost += cost;

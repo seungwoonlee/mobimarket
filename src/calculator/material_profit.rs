@@ -1,5 +1,8 @@
-use crate::config::{MaterialRecipeDef, MARKET_FEE_RATE, MATERIAL_RECIPES};
+use crate::config::{lookup_price, MaterialRecipeDef, MARKET_FEE_RATE, MATERIAL_RECIPES};
 use std::collections::HashMap;
+
+/// 자체 가공 '꿀벌이' 추천 기준 순이익(데카)
+const HONEY_PROFIT_THRESHOLD: i64 = 70;
 
 /// 가공 재료 데카벌이 분석 결과 행 (2-Track 원가 및 노력 비교 모델)
 #[allow(dead_code)]
@@ -70,16 +73,16 @@ impl MaterialProfitCalculator {
             .unwrap_or(def.default_duration_secs)
             .max(1);
 
-        // 1. 완제품 거래소 판매 최저가 및 수수료 10% 제외 실수령액
-        let market_price = prices.get(def.name).cloned();
+        // 1. 완제품 거래소 판매 최저가 및 수수료 10% 제외 실수령액 (ZZ 양방향 호환)
+        let market_price = lookup_price(prices, def.name);
         let revenue_net = market_price.map(|p| {
             (p as f64 * def.produced_per_craft as f64 * (1.0 - MARKET_FEE_RATE)).round() as i64
         });
 
         // 2. 루트 A: 1차 원재료 직구매 원가 및 순익
         let (primary_name, primary_qty) = def.primary_ingredient;
-        let primary_unit_price = prices.get(primary_name).cloned();
-        let primary_cost = primary_unit_price.map(|p| p * primary_qty);
+        let primary_unit_price = lookup_price(prices, primary_name);
+        let primary_cost = primary_unit_price.map(|p| p.saturating_mul(primary_qty));
 
         let profit_primary = match (revenue_net, primary_cost) {
             (Some(rev), Some(cost)) => Some(rev - cost),
@@ -96,23 +99,23 @@ impl MaterialProfitCalculator {
         // 3. 루트 B: 2차 원재료 자체 가공 원가, 총 소요시간 및 순익
         let (secondary_ing_name, secondary_cost, profit_secondary, hourly_secondary, secondary_duration_secs) =
             if let Some((sec_name, sec_qty, sec_prod)) = def.secondary_ingredient {
-                let sec_unit_price = prices.get(sec_name).cloned();
+                let sec_unit_price = lookup_price(prices, sec_name);
                 let sec_cost = sec_unit_price.map(|p| {
-                    let unit_cost = (p * sec_qty) as f64 / sec_prod.max(1) as f64;
+                    let unit_cost = (p.saturating_mul(sec_qty)) as f64 / sec_prod.max(1) as f64;
                     (unit_cost * primary_qty as f64).round() as i64
                 });
                 let prof_sec = match (revenue_net, sec_cost) {
                     (Some(rev), Some(cost)) => Some(rev - cost),
                     _ => None,
                 };
-                // 하위 레시피 소요시간이 등록되어 있으면 필요 횟수(primary_qty / sec_prod)만큼 합산, 미등록 시 2배 fallback
+                // 하위 레시피 소요시간이 등록되어 있으면 sub_def 산출량 기준으로 합산, 미등록 시 2배 fallback
                 let sec_dur = if let Some(sub_def) = MATERIAL_RECIPES.iter().find(|r| r.name == primary_name) {
                     let sub_unit_dur = custom_durations
                         .get(sub_def.name)
                         .cloned()
                         .unwrap_or(sub_def.default_duration_secs)
                         .max(1);
-                    let sub_crafts = (primary_qty as f64) / (sec_prod.max(1) as f64);
+                    let sub_crafts = (primary_qty as f64) / (sub_def.produced_per_craft.max(1) as f64);
                     (duration_secs as f64 + (sub_unit_dur as f64) * sub_crafts)
                         .round()
                         .max(1.0) as u32
@@ -132,11 +135,13 @@ impl MaterialProfitCalculator {
         let (strategy_label, strategy_code) = match (profit_primary, profit_secondary) {
             (Some(p1), Some(p2)) => {
                 if p1 < 0 && p2 > 0 {
-                    ("⚠️ 직구매 적자 (자체 가공 필수)", 1)
+                    ("⚠️ 직구매 적자 (자체 가공 필수)", 2)
                 } else if p1 < 0 && p2 <= 0 {
                     ("⚠️ 전 구간 적자 주의", 1)
-                } else if p2 >= 70 {
+                } else if p2 >= HONEY_PROFIT_THRESHOLD {
                     ("🔥 꿀벌이 (자체 가공 추천)", 3)
+                } else if p1 == 0 && p2 > 0 {
+                    ("🔥 자체 가공 추천 (직구매 본전)", 3)
                 } else if p1 > 0 {
                     ("⚡ 간편 제작 (직구매도 흑자)", 2)
                 } else {

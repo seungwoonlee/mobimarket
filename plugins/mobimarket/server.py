@@ -9,6 +9,7 @@ Antigravity 에이전트가 마비노기 모바일 거래소 시세 및 제작 �
 import os
 import sys
 import json
+import math
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -21,14 +22,14 @@ def get_db_path() -> Path | None:
 
     root_dir = Path(__file__).resolve().parent.parent.parent
     candidates = [
-        Path("data/mobi_market.db"),
-        Path("target/release/mobi_market.db"),
-        Path("target/debug/mobi_market.db"),
-        Path("mobi_market.db"),
         root_dir / "data" / "mobi_market.db",
         root_dir / "target" / "release" / "mobi_market.db",
         root_dir / "target" / "debug" / "mobi_market.db",
         root_dir / "mobi_market.db",
+        Path("data/mobi_market.db"),
+        Path("target/release/mobi_market.db"),
+        Path("target/debug/mobi_market.db"),
+        Path("mobi_market.db"),
     ]
     for c in candidates:
         if c.exists():
@@ -39,21 +40,26 @@ def get_connection():
     db_path = get_db_path()
     if db_path is None:
         raise FileNotFoundError("MobiMarket SQLite DB 파일을 찾을 수 없습니다. (MOBIMARKET_DB_PATH 확인 필요)")
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    db_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(db_uri, uri=True)
     conn.execute("PRAGMA busy_timeout = 5000;")
     return conn
 
-def get_zz_variants(name: str) -> list[str]:
-    if name.endswith("ZZ"):
-        return [name, name[:-2]]
-    return [name, name + "ZZ"]
-
-def is_zero_cost_material(name: str) -> bool:
-    """기본적으로 모든 유저가 넘치게 보유하여 구매 가치가 없는 재료 판별 (원가 0데카 취급)"""
+def strip_zz(name: str) -> str:
+    """아이템명 끝의 ZZ 접미사를 반복 제거한다."""
     trimmed = name.strip()
     while trimmed.endswith("ZZ"):
         trimmed = trimmed[:-2]
-    return trimmed == "세공된 페리도트"
+    return trimmed
+
+def get_zz_variants(name: str) -> list[str]:
+    trimmed = name.strip()
+    base = strip_zz(trimmed)
+    return sorted({trimmed, base, base + "ZZ"})
+
+def is_zero_cost_material(name: str) -> bool:
+    """기본적으로 모든 유저가 넘치게 보유하여 구매 가치가 없는 재료 판별 (원가 0데카 취급)"""
+    return strip_zz(name) == "세공된 페리도트"
 
 def fetch_latest_snapshot(cur, item_name: str):
     variants = get_zz_variants(item_name)
@@ -107,14 +113,15 @@ def tool_list_monitored() -> dict:
     with closing(get_connection()) as conn:
         cur = conn.cursor()
         cur.execute("""
-            SELECT s.item_name, s.min_unit_price, s.in_stock, s.scraped_at
-            FROM market_snapshots s
-            INNER JOIN (
-                SELECT item_name, MAX(id) AS max_id
+            SELECT item_name, min_unit_price, in_stock, scraped_at
+            FROM (
+                SELECT
+                    item_name, min_unit_price, in_stock, scraped_at,
+                    ROW_NUMBER() OVER (PARTITION BY item_name ORDER BY scraped_at DESC, id DESC) AS rn
                 FROM market_snapshots
-                GROUP BY item_name
-            ) latest ON s.id = latest.max_id
-            ORDER BY s.item_name ASC
+            )
+            WHERE rn = 1
+            ORDER BY item_name ASC
         """)
         items = [
             {
@@ -154,29 +161,47 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
             row[4],
         )
         if success_override is not None:
+            if isinstance(success_override, bool) or not isinstance(success_override, (int, float)):
+                raise ValueError("success_override는 유한한 숫자여야 합니다.")
             succ_rate = float(success_override)
+            if not math.isfinite(succ_rate):
+                raise ValueError("success_override는 유한한 숫자여야 합니다.")
 
         # 0~1 vs 0~100 정규화
         norm_succ = succ_rate * 100.0 if 0.0 < succ_rate <= 1.0 else succ_rate
         norm_crit = crit_rate * 100.0 if 0.0 < crit_rate <= 1.0 else crit_rate
 
         try:
-            ingredients = json.loads(ing_json)
+            raw_ingredients = json.loads(ing_json)
         except Exception:
-            ingredients = []
+            raw_ingredients = []
+        ingredients = raw_ingredients if isinstance(raw_ingredients, list) else []
 
         # GUI(calculator/mod.rs)와 같은 기준: 1회 제작분(produced)을 얻는 기대 시도 횟수만큼의 재료비
         p_succ = max(0.01, min(1.0, norm_succ / 100.0))
         p_crit = max(0.0, min(1.0, norm_crit / 100.0))
-        expected_yield = p_succ * (produced + p_crit)
+        expected_yield = max(0.01, p_succ * (produced + p_crit))
         expected_attempts = produced / expected_yield
 
         total_mat_cost = 0
+        sell_materials_net = 0
         missing_prices = []
         ing_details = []
+        fee_rate = 0.10
         for ing in ingredients:
-            ing_name = ing.get("DisplayName", "")
-            req_count = int(ing.get("Required", 1))
+            if not isinstance(ing, dict):
+                continue
+            raw_name = ing.get("DisplayName")
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                continue
+            ing_name = raw_name.strip()
+            try:
+                req_count = int(ing.get("Required", 1))
+            except (TypeError, ValueError):
+                continue
+            if req_count <= 0:
+                continue
+
             if is_zero_cost_material(ing_name):
                 unit_price = 0
                 cost = 0
@@ -184,12 +209,14 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
                 snap = fetch_latest_snapshot(cur, ing_name)
                 unit_price = snap[1] if snap else None
 
-                if unit_price is None:
+                if unit_price is None or unit_price <= 0:
                     missing_prices.append(ing_name)
                     cost = None
+                    unit_price = None
                 else:
                     cost = round(req_count * expected_attempts * unit_price)
                     total_mat_cost += cost
+                    sell_materials_net += round(cost * (1.0 - fee_rate))
 
             ing_details.append({
                 "name": ing_name,
@@ -201,7 +228,10 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
         prod_snap = fetch_latest_snapshot(cur, matched_name)
         market_price = prod_snap[1] if prod_snap else None
 
-    fee_rate = 0.10
+    if market_price is not None and market_price <= 0:
+        market_price = None
+
+    all_ing_missing = bool(ing_details) and all(d["cost"] is None for d in ing_details)
 
     if market_price is None or missing_prices:
         if market_price is None:
@@ -212,7 +242,7 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
             "success_rate_percent": round(norm_succ, 2),
             "critical_rate_percent": round(norm_crit, 2),
             "expected_yield_per_craft": round(expected_yield, 2),
-            "total_material_cost": None if missing_prices and len(missing_prices) == len(ing_details) else total_mat_cost,
+            "total_material_cost": None if all_ing_missing else total_mat_cost,
             "finished_item_market_price": market_price,
             "expected_net_profit": None,
             "roi_percent": None,
@@ -226,7 +256,6 @@ def tool_calculate_craft(recipe_name: str, success_override: float = None) -> di
     net_profit = expected_revenue - total_mat_cost
     roi = (net_profit / total_mat_cost * 100.0) if total_mat_cost > 0 else 0.0
 
-    sell_materials_net = round(total_mat_cost * (1.0 - fee_rate))
     product_buy_cost = round(market_price * produced)
     # 전량 보유 가정 시 직접 제작 추가 지출은 0이므로, (완제품가 - 재료 매각 실수령)이 직접 제작 유리액
     craft_advantage_if_owned = product_buy_cost - sell_materials_net
@@ -303,6 +332,11 @@ TOOLS_SPEC = [
 ]
 
 def main():
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
     while True:
         line = sys.stdin.readline()
         if not line:
@@ -314,17 +348,45 @@ def main():
         try:
             req = json.loads(line)
         except Exception:
+            res = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
+            sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
 
         if not isinstance(req, dict):
+            res = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
+            sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
 
         msg_id = req.get("id")
         method = req.get("method")
-        params = req.get("params") or {}
+        raw_params = req.get("params")
 
         # JSON-RPC Notification (id가 없는 요청, 예: notifications/initialized)에는 응답을 송출하지 않음
         if msg_id is None:
+            continue
+
+        if raw_params is None:
+            params = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            res = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: params must be an object"},
+            }
+            sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
 
         if method == "initialize":
@@ -350,15 +412,62 @@ def main():
             }
         elif method == "tools/call":
             tool_name = params.get("name")
-            args = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            if raw_args is None:
+                args = {}
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                res = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32602, "message": "Invalid params: arguments must be an object"},
+                }
+                sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+                continue
 
             try:
                 if tool_name == "mobi_market_get_price":
-                    content = tool_get_price(args.get("item_name", ""))
+                    item_name = args.get("item_name")
+                    if not isinstance(item_name, str) or not item_name.strip():
+                        res = {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32602, "message": "Invalid params: item_name must be a non-empty string"},
+                        }
+                        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+                        sys.stdout.flush()
+                        continue
+                    content = tool_get_price(item_name)
                 elif tool_name == "mobi_market_list_monitored":
                     content = tool_list_monitored()
                 elif tool_name == "mobi_market_calculate_craft":
-                    content = tool_calculate_craft(args.get("recipe_name", ""), args.get("success_override"))
+                    recipe_name = args.get("recipe_name")
+                    success_override = args.get("success_override")
+                    if not isinstance(recipe_name, str) or not recipe_name.strip():
+                        res = {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32602, "message": "Invalid params: recipe_name must be a non-empty string"},
+                        }
+                        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+                        sys.stdout.flush()
+                        continue
+                    if success_override is not None and (
+                        isinstance(success_override, bool)
+                        or not isinstance(success_override, (int, float))
+                        or not math.isfinite(float(success_override))
+                    ):
+                        res = {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32602, "message": "Invalid params: success_override must be a finite number"},
+                        }
+                        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+                        sys.stdout.flush()
+                        continue
+                    content = tool_calculate_craft(recipe_name, success_override)
                 else:
                     content = {"error": f"알 수 없는 도구: {tool_name}"}
 

@@ -35,40 +35,54 @@ def get_db_path() -> Path | None:
             return c
     return None
 
+def strip_zz(name: str) -> str:
+    """아이템명 끝의 ZZ 접미사를 반복 제거한다."""
+    trimmed = name.strip()
+    while trimmed.endswith("ZZ"):
+        trimmed = trimmed[:-2]
+    return trimmed
+
+
 def load_data(limit_per_item: int = 500) -> pd.DataFrame:
     db_path = get_db_path()
     if db_path is None:
         raise FileNotFoundError("MobiMarket SQLite DB 파일을 찾을 수 없습니다.")
 
-    with closing(sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)) as conn:
+    db_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(db_uri, uri=True)) as conn:
         conn.execute("PRAGMA busy_timeout = 5000;")
         query = """
-        SELECT item_name, min_unit_price, in_stock, scraped_at
+        SELECT id, item_name, min_unit_price, in_stock, scraped_at
         FROM (
             SELECT
-                item_name, min_unit_price, in_stock, scraped_at,
+                id, item_name, min_unit_price, in_stock, scraped_at,
                 ROW_NUMBER() OVER (PARTITION BY item_name ORDER BY scraped_at DESC, id DESC) AS rn
             FROM market_snapshots
         )
         WHERE rn <= ?
-        ORDER BY scraped_at ASC
+        ORDER BY scraped_at ASC, id ASC
         """
         df = pd.read_sql_query(query, conn, params=(limit_per_item,))
 
+    df['item_name'] = df['item_name'].map(lambda v: strip_zz(v) if isinstance(v, str) else v)
     df['scraped_at'] = pd.to_datetime(df['scraped_at'], errors='coerce')
     df = df.dropna(subset=['scraped_at']).copy()
+    df.sort_values(['scraped_at', 'id'], inplace=True)
     df['hour'] = df['scraped_at'].dt.hour
     df['day_name'] = df['scraped_at'].dt.day_name()
     df['date'] = df['scraped_at'].dt.date
     return df
 
+
 def analyze_item(df: pd.DataFrame, item_name: str):
-    sub = df[df['item_name'] == item_name].copy()
+    target_name = strip_zz(item_name)
+    sub = df[df['item_name'].map(lambda v: strip_zz(v) if isinstance(v, str) else v) == target_name].copy()
     if sub.empty:
         print(f"[!] 품목 '{item_name}'의 데이터가 없습니다.")
         return
 
-    sub.sort_values('scraped_at', inplace=True)
+    sort_cols = ['scraped_at', 'id'] if 'id' in sub.columns else ['scraped_at']
+    sub.sort_values(sort_cols, inplace=True)
     prices = sub['min_unit_price']
 
     # 1. 기술적 지표 계산

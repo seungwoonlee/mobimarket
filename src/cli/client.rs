@@ -5,24 +5,66 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+const TASKLIST_TIMEOUT: Duration = Duration::from_secs(3);
+const ERROR_PREVIEW_CHARS: usize = 200;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// 마비노기 모바일 게임 프로세스(MabinogiMobile.exe) 실행 여부 확인 (창 팝업 없음)
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let preview: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}... (전체 길이: {})", preview, s.len())
+    } else {
+        preview
+    }
+}
+
+/// 마비노기 모바일 게임 프로세스(MabinogiMobile.exe) 실행 여부 확인 (창 팝업 없음, 타임아웃 방어)
 pub fn is_game_process_running() -> bool {
     #[cfg(windows)]
     {
+        use std::io::Read;
         use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("tasklist")
+        use std::time::Instant;
+
+        let mut child = match std::process::Command::new("tasklist")
             .creation_flags(CREATE_NO_WINDOW)
             .args(["/FI", "IMAGENAME eq MabinogiMobile.exe", "/NH"])
-            .output();
-        if let Ok(out) = output {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            stdout.contains("MabinogiMobile.exe")
-        } else {
-            false
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    let mut buf = Vec::new();
+                    if let Some(mut stdout) = child.stdout.take() {
+                        let _ = stdout.read_to_end(&mut buf);
+                    }
+                    let stdout = String::from_utf8_lossy(&buf);
+                    return stdout.contains("MabinogiMobile.exe");
+                }
+                Ok(None) => {
+                    if start.elapsed() >= TASKLIST_TIMEOUT {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
         }
     }
     #[cfg(not(windows))]
@@ -38,9 +80,12 @@ pub struct CliClient {
 
 impl CliClient {
     pub fn new() -> Self {
-        Self {
-            cli_path: std::env::var("MOBIMARKET_CLI_PATH").unwrap_or_else(|_| CLI_PATH.to_string()),
-        }
+        let cli_path = std::env::var("MOBIMARKET_CLI_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| CLI_PATH.to_string());
+        Self { cli_path }
     }
 
     /// 콘솔 창 없이 백그라운드에서 실행되며 타임아웃 시 종료되는 Command 생성
@@ -81,25 +126,46 @@ impl CliClient {
     /// 게임 CLI status 확인 (pipe connected 여부)
     pub async fn check_status(&self) -> Result<CliStatus, String> {
         let stdout = self.run_cli_stdout(&["status"], "status").await?;
-        serde_json::from_str::<CliStatus>(&stdout)
-            .map_err(|e| format!("status JSON 파싱 실패: {} (출력: {})", e, stdout))
+        serde_json::from_str::<CliStatus>(&stdout).map_err(|e| {
+            format!(
+                "status JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
     }
 
     /// 내 캐릭터 정보 및 현재 직업 확인 (get_my_info)
     pub async fn get_my_info(&self) -> Result<MyInfoResponse, String> {
         let stdout = self.run_cli_stdout(&["get_my_info"], "get_my_info").await?;
-        serde_json::from_str::<MyInfoResponse>(&stdout)
-            .map_err(|e| format!("get_my_info JSON 파싱 실패: {} (출력: {})", e, stdout))
+        serde_json::from_str::<MyInfoResponse>(&stdout).map_err(|e| {
+            format!(
+                "get_my_info JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
     }
 
     /// 마켓 시세 일괄 조회 (names 배열)
     pub async fn get_market_prices(&self, names: &[String]) -> Result<MarketPricesResponse, String> {
         let body = serde_json::json!({ "names": names }).to_string();
+        if body.len() > 28_000 {
+            return Err(format!(
+                "get_market_prices 요청 인자가 명령줄 안전 한도를 초과했습니다 ({} bytes)",
+                body.len()
+            ));
+        }
         let stdout = self
             .run_cli_stdout(&["get_market_prices", &body], "get_market_prices")
             .await?;
-        serde_json::from_str::<MarketPricesResponse>(&stdout)
-            .map_err(|e| format!("get_market_prices JSON 파싱 실패: {} (출력: {})", e, stdout))
+        serde_json::from_str::<MarketPricesResponse>(&stdout).map_err(|e| {
+            format!(
+                "get_market_prices JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
     }
 
     /// 전체 제작 레시피 조회 (get_craftable_items)

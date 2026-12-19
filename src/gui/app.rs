@@ -1,14 +1,14 @@
 use crate::calculator::{
     AllRecipeComparisonRow, CraftCalculationResult, CraftCalculator, MaterialProfitCalculator,
+    MaterialProfitRow,
 };
 use crate::cli::models::{MarketRow, OwnedItem};
 use crate::cli::CliClient;
 use crate::collector::Collector;
 use crate::config::{
-    alt_zz_name,
-    format_number, format_signed_number, get_equipment_slot, is_job_equipment, normalize_search_text,
-    EquipmentSlot, APP_VERSION, GROUP_BAGS, GROUP_BOXES, GROUP_HIGH_VALUE, GROUP_MAGIC_STONES,
-    GROUP_SOUL_STONES,
+    alt_zz_name, format_number, format_signed_number, get_equipment_slot, is_job_equipment,
+    normalize_search_text, strip_zz_suffix, EquipmentSlot, APP_VERSION, GROUP_BAGS, GROUP_BOXES,
+    GROUP_HIGH_VALUE, GROUP_MAGIC_STONES, GROUP_SOUL_STONES,
 };
 use crate::store::{Database, RecipeRecord, SnapshotRecord};
 use eframe::egui::{self, Color32, RichText, Stroke};
@@ -34,13 +34,14 @@ pub enum AllCraftSortMode {
 struct RefreshPayload {
     cli_connected: bool,
     game_running: bool,
-    character_info: String,
-    job_name: String,
+    character_info: Option<String>,
+    job_name: Option<String>,
     owned_items: Option<Vec<OwnedItem>>,
     monitored_items: Option<Vec<String>>,
     recipes: Option<Vec<RecipeRecord>>,
     snapshots_grouped: Option<HashMap<String, Vec<SnapshotRecord>>>,
     favorites: Option<HashSet<String>>,
+    favorites_seq: u64,
     from_retry_popup: bool,
 }
 
@@ -50,6 +51,7 @@ enum AppAsyncEvent {
         seq: u64,
         keyword: String,
         rows: Vec<MarketRow>,
+        error: Option<String>,
     },
     CalcCompleted {
         seq: u64,
@@ -135,6 +137,7 @@ pub struct MobiMarketApp {
     monitored_items: Vec<String>,
     latest_prices: HashMap<String, i64>,
     snapshots_cache: HashMap<String, Vec<SnapshotRecord>>,
+    snapshots_ts_cache: HashMap<String, Vec<Option<f64>>>,
     period_days: u32, // 조회 기간 슬라이더 (기본 7일, 0은 전체)
 
     // 거래소 전체 실시간 검색 기능
@@ -169,12 +172,15 @@ pub struct MobiMarketApp {
 
     // [찜(즐겨찾기) 캐시]
     favorites: HashSet<String>,
+    favorites_seq: u64,
 
     // [가공 제작재료 데카벌이 계산기 상태]
     material_batch_count: i32,
     custom_material_durations: HashMap<String, u32>,
     material_sort_mode: MaterialSortMode,
     selected_material_name: Option<String>,
+    material_profit_cache: Vec<MaterialProfitRow>,
+    material_profit_dirty: bool,
 
     // 레시피 및 가공 재료 캐시 (프레임 렌더링 성능 최적화)
     recipe_materials_cache: Vec<String>,
@@ -214,6 +220,36 @@ impl RefreshGate {
     }
 }
 
+/// 비동기 Refresh 태스크가 패닉·취소·조기 반환되어도 RefreshGate가 영구 잠금되지 않도록 보장하는 RAII 가드
+struct RefreshTaskGuard {
+    tx: Sender<AppAsyncEvent>,
+    ctx: egui::Context,
+    from_retry_popup: bool,
+    favorites_seq: u64,
+    completed: bool,
+}
+
+impl Drop for RefreshTaskGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let _ = self.tx.send(AppAsyncEvent::RefreshCompleted(RefreshPayload {
+                cli_connected: false,
+                game_running: false,
+                character_info: None,
+                job_name: None,
+                owned_items: None,
+                monitored_items: None,
+                recipes: None,
+                snapshots_grouped: None,
+                favorites: None,
+                favorites_seq: self.favorites_seq,
+                from_retry_popup: self.from_retry_popup,
+            }));
+            self.ctx.request_repaint();
+        }
+    }
+}
+
 impl MobiMarketApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -242,6 +278,7 @@ impl MobiMarketApp {
             monitored_items: Vec::new(),
             latest_prices: HashMap::new(),
             snapshots_cache: HashMap::new(),
+            snapshots_ts_cache: HashMap::new(),
             period_days: 7, // 기본 7일 조회
             market_search_keyword: String::new(),
             market_search_results: Vec::new(),
@@ -263,10 +300,13 @@ impl MobiMarketApp {
             cost_calculation: None,
             all_recipes: Vec::new(),
             favorites: HashSet::new(),
+            favorites_seq: 0,
             material_batch_count: 100,
             custom_material_durations: HashMap::new(),
             material_sort_mode: MaterialSortMode::Secondary,
             selected_material_name: None,
+            material_profit_cache: Vec::new(),
+            material_profit_dirty: true,
             recipe_materials_cache: crate::config::GROUP_MATERIALS.iter().map(|s| s.to_string()).collect(),
             show_ai_connector_popup: false,
             has_shown_ai_connector_popup: false,
@@ -299,16 +339,22 @@ impl MobiMarketApp {
                             self.show_ai_connector_popup = true;
                             self.has_shown_ai_connector_popup = true;
                         }
-                        if payload.from_retry_popup {
+                        if payload.from_retry_popup && self.show_ai_connector_popup {
                             self.is_retrying_connector = false;
                             self.ai_connector_retry_failed = true;
+                        } else if payload.from_retry_popup {
+                            self.is_retrying_connector = false;
                         }
                     } else {
                         self.show_ai_connector_popup = false;
                         self.ai_connector_retry_failed = false;
                         self.is_retrying_connector = false;
-                        self.character_info = payload.character_info;
-                        self.job_name = payload.job_name;
+                        if let Some(info) = payload.character_info {
+                            self.character_info = info;
+                        }
+                        if let Some(job) = payload.job_name {
+                            self.job_name = job;
+                        }
                         if let Some(items) = payload.owned_items {
                             self.owned_items_cache = items;
                         }
@@ -316,7 +362,7 @@ impl MobiMarketApp {
 
                     if let Some(items) = payload.monitored_items {
                         self.monitored_items = items;
-                        if !self.monitored_items.contains(&self.selected_item)
+                        if !self.has_monitored_item(&self.selected_item)
                             && !self.monitored_items.is_empty()
                         {
                             self.selected_item = self.monitored_items[0].clone();
@@ -337,50 +383,65 @@ impl MobiMarketApp {
                                 self.selected_recipe = Some(self.all_recipes[0].clone());
                             }
                         }
-                    }
 
-                    // 레시피 하위 재료 + 가공 재료 캐시 갱신
-                    let mut mat_set = HashSet::new();
-                    for r in &self.all_recipes {
-                        if let Ok(ings) =
-                            serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(&r.ingredients_json)
-                        {
-                            for ing in ings {
-                                mat_set.insert(ing.display_name);
+                        // 레시피 하위 재료 + 가공 재료 캐시 갱신 (레시피 갱신 시에만 수행)
+                        let mut mat_set = HashSet::new();
+                        for r in &self.all_recipes {
+                            if let Ok(ings) =
+                                serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(&r.ingredients_json)
+                            {
+                                for ing in ings {
+                                    mat_set.insert(ing.display_name);
+                                }
                             }
                         }
-                    }
-                    for def in crate::config::MATERIAL_RECIPES {
-                        mat_set.insert(def.name.to_string());
-                        mat_set.insert(def.primary_ingredient.0.to_string());
-                        if let Some(sec) = def.secondary_ingredient {
-                            mat_set.insert(sec.0.to_string());
+                        for def in crate::config::MATERIAL_RECIPES {
+                            mat_set.insert(def.name.to_string());
+                            mat_set.insert(def.primary_ingredient.0.to_string());
+                            if let Some(sec) = def.secondary_ingredient {
+                                mat_set.insert(sec.0.to_string());
+                            }
                         }
+                        for &gm in crate::config::GROUP_MATERIALS {
+                            mat_set.insert(gm.to_string());
+                        }
+                        let mut mat_list: Vec<String> = mat_set.into_iter().collect();
+                        mat_list.sort();
+                        self.recipe_materials_cache = mat_list;
                     }
-                    for &gm in crate::config::GROUP_MATERIALS {
-                        mat_set.insert(gm.to_string());
-                    }
-                    let mut mat_list: Vec<String> = mat_set.into_iter().collect();
-                    mat_list.sort();
-                    self.recipe_materials_cache = mat_list;
 
-                    // 일괄 스냅샷 매핑 (ZZ 양방향 인덱싱)
+                    // 일괄 스냅샷 매핑 (시세는 ZZ 양방향 인덱싱, 스냅샷/타임스탬프는 base_name 키 단일 저장)
                     if let Some(grouped) = payload.snapshots_grouped {
                         self.latest_prices.clear();
                         self.snapshots_cache.clear();
+                        self.snapshots_ts_cache.clear();
                         for (base_name, snaps) in grouped {
                             if let Some(last) = snaps.last() {
-                                let zz_name = format!("{}ZZ", base_name);
+                                let alt = alt_zz_name(&base_name);
                                 self.latest_prices.insert(base_name.clone(), last.min_unit_price);
-                                self.latest_prices.insert(zz_name.clone(), last.min_unit_price);
-                                self.snapshots_cache.insert(zz_name, snaps.clone());
+                                self.latest_prices.insert(alt, last.min_unit_price);
+                                let parsed_ts: Vec<Option<f64>> = snaps
+                                    .iter()
+                                    .map(|s| {
+                                        chrono::NaiveDateTime::parse_from_str(
+                                            &s.scraped_at,
+                                            "%Y-%m-%d %H:%M:%S",
+                                        )
+                                        .ok()
+                                        .map(|dt| dt.and_utc().timestamp() as f64)
+                                    })
+                                    .collect();
+                                self.snapshots_ts_cache.insert(base_name.clone(), parsed_ts);
                                 self.snapshots_cache.insert(base_name, snaps);
                             }
                         }
+                        self.material_profit_dirty = true;
                     }
 
                     if let Some(favs) = payload.favorites {
-                        self.favorites = favs;
+                        if payload.favorites_seq == self.favorites_seq {
+                            self.favorites = favs;
+                        }
                     }
 
                     self.recalculate_cost();
@@ -390,12 +451,23 @@ impl MobiMarketApp {
                         self.trigger_refresh(from_retry_popup);
                     }
                 }
-                AppAsyncEvent::SearchCompleted { seq, keyword, rows } => {
+                AppAsyncEvent::SearchCompleted {
+                    seq,
+                    keyword,
+                    rows,
+                    error,
+                } => {
                     if seq != self.search_seq {
                         continue;
                     }
                     self.is_searching_market = false;
-                    if rows.is_empty() {
+                    if let Some(err_msg) = error {
+                        self.search_error_msg = Some(if rows.is_empty() {
+                            format!("실시간 검색 오류 ({}) — 로컬 결과 없음", err_msg)
+                        } else {
+                            format!("실시간 검색 오류 ({}) — 로컬 캐시 결과만 표시 중", err_msg)
+                        });
+                    } else if rows.is_empty() {
                         self.search_error_msg =
                             Some(format!("'{}' 검색 결과가 없습니다. (띄어쓰기 무시)", keyword));
                     } else {
@@ -424,7 +496,7 @@ impl MobiMarketApp {
         }
     }
 
-    /// 비동기 데이터 갱신 트리거 (UI 스레드 블로킹 제거, N+1 DB 쿼리 제거)
+    /// 비동기 데이터 갱신 트리거 (UI 스레드 블로킹 제거, N+1 DB 쿼리 제거, RAII 잠금 보호)
     pub fn trigger_refresh(&mut self, from_retry_popup: bool) {
         if !self.refresh_gate.begin(from_retry_popup) {
             return;
@@ -434,8 +506,17 @@ impl MobiMarketApp {
         let db = self.db.clone();
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
+        let favorites_seq = self.favorites_seq;
 
         tokio::spawn(async move {
+            let mut guard = RefreshTaskGuard {
+                tx: tx.clone(),
+                ctx: ctx.clone(),
+                from_retry_popup,
+                favorites_seq,
+                completed: false,
+            };
+
             let cli_connected = match cli.check_status().await {
                 Ok(st) => st.pipe == "connected",
                 Err(_) => false,
@@ -449,16 +530,16 @@ impl MobiMarketApp {
                 true
             };
 
-            let mut character_info = "미연동".to_string();
-            let mut job_name = "미연동".to_string();
+            let mut character_info: Option<String> = None;
+            let mut job_name: Option<String> = None;
             let mut owned_items = None;
 
             if cli_connected {
                 if let Ok(info) = cli.get_my_info().await {
                     let realm = info.realm_name.unwrap_or_else(|| "서버".to_string());
                     let lvl = info.level.unwrap_or(0);
-                    job_name = info.job_name.unwrap_or_else(|| "전투직업".to_string());
-                    character_info = format!("{} (Lv.{})", realm, lvl);
+                    job_name = Some(info.job_name.unwrap_or_else(|| "전투직업".to_string()));
+                    character_info = Some(format!("{} (Lv.{})", realm, lvl));
                 }
                 if let Ok(items) = cli.get_items().await {
                     owned_items = Some(items);
@@ -470,6 +551,7 @@ impl MobiMarketApp {
             let snapshots_grouped = db.get_all_snapshots_grouped(5000).await.ok();
             let favorites = db.get_all_favorites().await.ok();
 
+            guard.completed = true;
             let _ = tx.send(AppAsyncEvent::RefreshCompleted(RefreshPayload {
                 cli_connected,
                 game_running,
@@ -480,6 +562,7 @@ impl MobiMarketApp {
                 recipes,
                 snapshots_grouped,
                 favorites,
+                favorites_seq,
                 from_retry_popup,
             }));
             ctx.request_repaint();
@@ -547,24 +630,30 @@ impl MobiMarketApp {
 
         tokio::spawn(async move {
             let mut final_rows: Vec<MarketRow> = Vec::new();
-            let mut seen_names = HashSet::new();
+            let mut seen_names: HashSet<String> = HashSet::new();
+            let mut search_error: Option<String> = None;
 
-            if let Ok(res) = cli.get_market_prices(&query_names).await {
-                if let Some(results) = res.results {
-                    for q in results {
-                        for r in q.rows {
-                            if !seen_names.contains(&r.display_name) {
-                                seen_names.insert(r.display_name.clone());
-                                final_rows.push(r);
+            match cli.get_market_prices(&query_names).await {
+                Ok(res) => {
+                    if let Some(results) = res.results {
+                        for q in results {
+                            for r in q.rows {
+                                let key = strip_zz_suffix(&r.display_name).to_string();
+                                if seen_names.insert(key) {
+                                    final_rows.push(r);
+                                }
                             }
                         }
                     }
                 }
+                Err(e) => {
+                    search_error = Some(e);
+                }
             }
 
             for loc_name in local_candidates {
-                if !seen_names.contains(&loc_name) {
-                    seen_names.insert(loc_name.clone());
+                let key = strip_zz_suffix(&loc_name).to_string();
+                if seen_names.insert(key) {
                     let cached_price = latest_prices_snap
                         .get(&loc_name)
                         .or_else(|| latest_prices_snap.get(&alt_zz_name(&loc_name)))
@@ -600,9 +689,18 @@ impl MobiMarketApp {
                 seq,
                 keyword: kw,
                 rows: final_rows,
+                error: search_error,
             });
             ctx.request_repaint();
         });
+    }
+
+    /// 모니터링 품목 포함 여부 확인 (ZZ 접미사 양방향 호환)
+    fn has_monitored_item(&self, item_name: &str) -> bool {
+        let target = strip_zz_suffix(item_name);
+        self.monitored_items
+            .iter()
+            .any(|m| strip_zz_suffix(m) == target)
     }
 
     /// 모니터링 품목 추가 (비동기)
@@ -611,7 +709,7 @@ impl MobiMarketApp {
         let name = item_name.to_string();
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
-        if !self.monitored_items.contains(&name) {
+        if !self.has_monitored_item(&name) {
             self.monitored_items.push(name.clone());
         }
         self.selected_item = name.clone();
@@ -721,11 +819,12 @@ impl MobiMarketApp {
         self.favorites.contains(item_name) || self.favorites.contains(&alt_zz_name(item_name))
     }
 
-    /// 관심 장비/아이템 찜(Favorites) 토글 (메모리 즉시 반영 + DB 비동기 저장)
-    pub fn toggle_favorite(&mut self, item_name: &str) {
+    /// 관심 장비/아이템 찜(Favorites) 토글 (메모리 즉시 반영 + DB 비동기 저장, 추가 시 true / 해제 시 false 반환)
+    pub fn toggle_favorite(&mut self, item_name: &str) -> bool {
         let is_fav = self.is_favorite(item_name);
         let name = item_name.to_string();
         let db = self.db.clone();
+        self.favorites_seq = self.favorites_seq.wrapping_add(1);
 
         if is_fav {
             self.favorites.remove(&name);
@@ -735,11 +834,13 @@ impl MobiMarketApp {
                 let _ = db.remove_favorite(&name).await;
                 let _ = db.remove_favorite(&alt).await;
             });
+            false
         } else {
             self.favorites.insert(name.clone());
             tokio::spawn(async move {
                 let _ = db.add_favorite(&name).await;
             });
+            true
         }
     }
 
@@ -813,9 +914,11 @@ impl MobiMarketApp {
 
     /// 조회 기간(period_days)에 맞춰 필터링된 스냅샷 반환 (ZZ 양방향 호환, 0은 전체 기간)
     fn get_filtered_snapshots(&self, item_name: &str) -> &[SnapshotRecord] {
+        let base_key = strip_zz_suffix(item_name);
         let Some(snaps) = self
             .snapshots_cache
-            .get(item_name)
+            .get(base_key)
+            .or_else(|| self.snapshots_cache.get(item_name))
             .or_else(|| self.snapshots_cache.get(&alt_zz_name(item_name)))
         else {
             return &[];
@@ -827,6 +930,43 @@ impl MobiMarketApp {
 
         let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(self.period_days as i64);
         snapshots_since(snaps, &cutoff.format("%Y-%m-%d %H:%M:%S").to_string())
+    }
+
+    /// 사전 파싱된 타임스탬프와 함께 차트 렌더링용 (x, y) 포인트 생성 (파싱 실패 포인트 제외)
+    fn build_plot_points(&self, item_name: &str) -> PlotPoints {
+        let base_key = strip_zz_suffix(item_name);
+        let (key, snaps) = if let Some(s) = self.snapshots_cache.get(base_key) {
+            (base_key, s)
+        } else if let Some(s) = self.snapshots_cache.get(item_name) {
+            (item_name, s)
+        } else {
+            return PlotPoints::from(Vec::new());
+        };
+        let ts_vec = self.snapshots_ts_cache.get(key);
+        let start_idx = if self.period_days == 0 {
+            0
+        } else {
+            let cutoff = (chrono::Local::now().naive_local()
+                - chrono::Duration::days(self.period_days as i64))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+            snaps.partition_point(|s| s.scraped_at.as_str() < cutoff.as_str())
+        };
+
+        let pts: Vec<[f64; 2]> = snaps[start_idx..]
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, s)| {
+                let x = ts_vec
+                    .and_then(|v| v.get(start_idx + offset).copied().flatten())?;
+                if x.is_finite() {
+                    Some([x, s.min_unit_price as f64])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        PlotPoints::from(pts)
     }
 
     /// 기간 내 (기간 최저가, 기간 최고가) 계산
@@ -1058,7 +1198,16 @@ impl eframe::App for MobiMarketApp {
         // AI 커넥터 비활성화 안내 팝업 모달
         self.render_ai_connector_popup(ctx);
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let repaint_ms = if self.refresh_gate.running
+            || self.is_searching_market
+            || self.is_calculating_all
+            || self.is_retrying_connector
+        {
+            200
+        } else {
+            1000
+        };
+        ctx.request_repaint_after(std::time::Duration::from_millis(repaint_ms));
     }
 }
 
@@ -1239,7 +1388,7 @@ impl MobiMarketApp {
                                 let mut item_to_toggle_fav_from_search: Option<String> = None;
 
                                 for row in &self.market_search_results {
-                                    let is_monitored = self.monitored_items.contains(&row.display_name);
+                                    let is_monitored = self.has_monitored_item(&row.display_name);
                                     let is_fav = self.is_favorite(&row.display_name);
                                     let price_text = if let Some(p) = row.min_unit_price {
                                         format!("{} 데카", format_number(p))
@@ -1299,11 +1448,12 @@ impl MobiMarketApp {
                                 }
 
                                 if let Some(name) = item_to_toggle_fav_from_search {
-                                    self.toggle_favorite(&name);
-                                    if !self.monitored_items.contains(&name) {
-                                        self.add_item_to_monitored(&name);
+                                    if self.toggle_favorite(&name) {
+                                        if !self.has_monitored_item(&name) {
+                                            self.add_item_to_monitored(&name);
+                                        }
+                                        self.selected_item = name;
                                     }
-                                    self.selected_item = name;
                                 }
                                 if let Some(name) = item_to_add_monitored {
                                     self.add_item_to_monitored(&name);
@@ -1710,11 +1860,17 @@ impl MobiMarketApp {
                     .include_y(y_include_max) // 변동량 가시성을 살리는 최적 상한선
                     .clamp_grid(true) // 그리드가 마이너스로 스크롤/줌 되지 않도록 제약
                     .x_axis_formatter(|mark, _range| {
+                        if !mark.value.is_finite() {
+                            return String::new();
+                        }
                         chrono::DateTime::from_timestamp(mark.value as i64, 0)
                             .map(|dt| dt.format("%m/%d %H:%M").to_string())
                             .unwrap_or_default()
                     })
                     .y_axis_formatter(|mark, _range| {
+                        if !mark.value.is_finite() {
+                            return String::new();
+                        }
                         if mark.value < 0.0 {
                             "0".to_string()
                         } else {
@@ -1735,11 +1891,7 @@ impl MobiMarketApp {
                             for (idx, item_name) in display_items.iter().enumerate() {
                                 let snaps = self.get_filtered_snapshots(item_name);
                                 if !snaps.is_empty() {
-                                    let points: PlotPoints = snaps
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, s)| [snapshot_to_plot_x(s, i), s.min_unit_price as f64])
-                                        .collect();
+                                    let points = self.build_plot_points(item_name);
 
                                     let is_highest_vol = most_volatile_item.as_ref() == Some(item_name);
                                     let line_width = if is_highest_vol { 3.5_f32 } else { 1.8_f32 };
@@ -1773,11 +1925,7 @@ impl MobiMarketApp {
                         } else {
                             let snaps = self.get_filtered_snapshots(&self.selected_item);
                             if !snaps.is_empty() {
-                                let points: PlotPoints = snaps
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, s)| [snapshot_to_plot_x(s, i), s.min_unit_price as f64])
-                                    .collect();
+                                let points = self.build_plot_points(&self.selected_item);
 
                                 let price_str = if let Some(p) = self.get_cached_price(&self.selected_item) {
                                     format!("{} 데카", format_number(p))
@@ -2083,8 +2231,8 @@ impl MobiMarketApp {
                         ui.label(
                             RichText::new(format!(
                                 "(성공률: {}% / 대성공: {}%)",
-                                norm_succ as i32,
-                                norm_crit as i32
+                                format_rate(norm_succ),
+                                format_rate(norm_crit)
                             ))
                             .color(Color32::GRAY),
                         );
@@ -2743,6 +2891,11 @@ impl MobiMarketApp {
 
     /// [플래너] 내 관심 장비 찜 & 스펙업 총 견적 대시보드 뷰 렌더링
     fn view_timing_analysis(&mut self, ui: &mut egui::Ui) {
+        let period_label = if self.period_days == 0 {
+            "전체 기간".to_string()
+        } else {
+            format!("최근 {}일", self.period_days)
+        };
         egui::ScrollArea::vertical()
             .id_salt("specup_planner_scroll")
             .show(ui, |ui| {
@@ -2765,7 +2918,10 @@ impl MobiMarketApp {
                                         .color(Color32::from_rgb(255, 215, 80)),
                                 );
                                 ui.label(
-                                    RichText::new("내가 찜해둔 무기, 방어구, 장신구의 실시간 최저가와 7일 가격 범위를 추적하고, 목표 풀세트를 맞추는 데 필요한 총비용(데카) 견적을 실시간으로 산출합니다.")
+                                    RichText::new(format!(
+                                        "내가 찜해둔 무기, 방어구, 장신구의 실시간 최저가와 {} 가격 범위를 추적하고, 목표 풀세트를 맞추는 데 필요한 총비용(데카) 견적을 실시간으로 산출합니다.",
+                                        period_label
+                                    ))
                                         .size(12.0)
                                         .color(Color32::from_rgb(180, 190, 205)),
                                 );
@@ -2919,7 +3075,7 @@ impl MobiMarketApp {
                     });
                     cols[2].group(|ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("🎯 7일 최저가 기준 최적 견적").size(12.0).color(Color32::from_rgb(100, 235, 120)));
+                        ui.label(RichText::new(format!("🎯 {} 최저가 기준 최적 견적", period_label)).size(12.0).color(Color32::from_rgb(100, 235, 120)));
                         ui.label(RichText::new(format!("{} 데카 (-{:.1}%)", format_number(total_optimal_cost), saving_ratio)).size(18.0).strong().color(Color32::from_rgb(100, 235, 120)));
                         ui.label(RichText::new(format!("바닥권 매수 시 약 {} 데카 절약 가능", format_number(saving_potential))).size(10.0).color(Color32::GRAY));
                     });
@@ -2946,9 +3102,9 @@ impl MobiMarketApp {
                                 ui.label(RichText::new("해제").strong().color(Color32::LIGHT_GRAY));
                                 ui.label(RichText::new("품목명").strong().color(Color32::LIGHT_GRAY));
                                 ui.label(RichText::new("현재 최저가").strong().color(Color32::from_rgb(250, 180, 40)));
-                                ui.label(RichText::new("최근 7일 가격 범위").strong().color(Color32::LIGHT_GRAY));
+                                ui.label(RichText::new(format!("{} 가격 범위", period_label)).strong().color(Color32::LIGHT_GRAY));
                                 ui.label(RichText::new("현재 시세 상태").strong().color(Color32::WHITE));
-                                ui.label(RichText::new("7일 최저가 대비 변동").strong().color(Color32::from_rgb(160, 200, 255)));
+                                ui.label(RichText::new(format!("{} 최저가 대비 변동", period_label)).strong().color(Color32::from_rgb(160, 200, 255)));
                                 ui.label(RichText::new("제작 계산").strong().color(Color32::from_rgb(255, 215, 0)));
                                 ui.end_row();
 
@@ -3030,32 +3186,41 @@ impl MobiMarketApp {
 
     /// 탭 4: 가공 제작재료 데카벌이 & 시급 계산기 뷰 렌더링
     fn view_material_profit_calculator(&mut self, ui: &mut egui::Ui) {
-        let mut results = MaterialProfitCalculator::calculate(&self.latest_prices, &self.custom_material_durations);
+        if self.material_profit_dirty {
+            let mut results = MaterialProfitCalculator::calculate(
+                &self.latest_prices,
+                &self.custom_material_durations,
+            );
 
-        // 1. 유저 정렬 모드 반영
-        match self.material_sort_mode {
-            MaterialSortMode::Secondary => {
-                results.sort_by(|a, b| {
-                    let pb = b.profit_secondary.or(b.profit_primary).unwrap_or(i64::MIN);
-                    let pa = a.profit_secondary.or(a.profit_primary).unwrap_or(i64::MIN);
-                    pb.cmp(&pa)
-                });
+            // 1. 유저 정렬 모드 반영
+            match self.material_sort_mode {
+                MaterialSortMode::Secondary => {
+                    results.sort_by(|a, b| {
+                        let pb = b.profit_secondary.or(b.profit_primary).unwrap_or(i64::MIN);
+                        let pa = a.profit_secondary.or(a.profit_primary).unwrap_or(i64::MIN);
+                        pb.cmp(&pa)
+                    });
+                }
+                MaterialSortMode::Primary => {
+                    results.sort_by(|a, b| {
+                        let pb = b.profit_primary.unwrap_or(i64::MIN);
+                        let pa = a.profit_primary.unwrap_or(i64::MIN);
+                        pb.cmp(&pa)
+                    });
+                }
+                MaterialSortMode::Hourly => {
+                    results.sort_by(|a, b| {
+                        let hb = b.hourly_secondary.or(b.hourly_primary).unwrap_or(i64::MIN);
+                        let ha = a.hourly_secondary.or(a.hourly_primary).unwrap_or(i64::MIN);
+                        hb.cmp(&ha)
+                    });
+                }
             }
-            MaterialSortMode::Primary => {
-                results.sort_by(|a, b| {
-                    let pb = b.profit_primary.unwrap_or(i64::MIN);
-                    let pa = a.profit_primary.unwrap_or(i64::MIN);
-                    pb.cmp(&pa)
-                });
-            }
-            MaterialSortMode::Hourly => {
-                results.sort_by(|a, b| {
-                    let hb = b.hourly_secondary.or(b.hourly_primary).unwrap_or(i64::MIN);
-                    let ha = a.hourly_secondary.or(a.hourly_primary).unwrap_or(i64::MIN);
-                    hb.cmp(&ha)
-                });
-            }
+
+            self.material_profit_cache = results;
+            self.material_profit_dirty = false;
         }
+        let results = self.material_profit_cache.clone();
 
         // 선택된 품목 기본값 보장 (첫 번째 항목)
         if self.selected_material_name.is_none() || !results.iter().any(|r| Some(&r.name) == self.selected_material_name.as_ref()) {
@@ -3114,6 +3279,7 @@ impl MobiMarketApp {
                         }).strong();
                         if ui.selectable_label(is_active, text).clicked() {
                             self.material_sort_mode = mode;
+                            self.material_profit_dirty = true;
                         }
                     }
 
@@ -3450,11 +3616,12 @@ impl MobiMarketApp {
                 }
 
                 if let Some(name) = item_to_toggle_fav_from_material {
-                    self.toggle_favorite(&name);
-                    if !self.monitored_items.contains(&name) {
-                        self.add_item_to_monitored(&name);
+                    if self.toggle_favorite(&name) {
+                        if !self.has_monitored_item(&name) {
+                            self.add_item_to_monitored(&name);
+                        }
+                        self.selected_item = name;
                     }
-                    self.selected_item = name;
                 }
 
                 ui.add_space(16.0);
@@ -3477,11 +3644,13 @@ fn snapshots_since<'a>(snaps: &'a [SnapshotRecord], cutoff: &str) -> &'a [Snapsh
     &snaps[snaps.partition_point(|s| s.scraped_at.as_str() < cutoff)..]
 }
 
-/// 스냅샷 시각 문자열("%Y-%m-%d %H:%M:%S")을 차트 X축 타임스탬프(초)로 변환
-fn snapshot_to_plot_x(snap: &SnapshotRecord, fallback_idx: usize) -> f64 {
-    chrono::NaiveDateTime::parse_from_str(&snap.scraped_at, "%Y-%m-%d %H:%M:%S")
-        .map(|dt| dt.and_utc().timestamp() as f64)
-        .unwrap_or(fallback_idx as f64)
+/// 확률 수치 표시 헬퍼 (정수면 정수, 소수점이 있으면 소수 1자리 표시)
+fn format_rate(rate: f64) -> String {
+    if (rate - rate.round()).abs() < 1e-6 {
+        format!("{:.0}", rate.round())
+    } else {
+        format!("{:.1}", rate)
+    }
 }
 
 #[cfg(test)]

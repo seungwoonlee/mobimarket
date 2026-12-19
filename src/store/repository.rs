@@ -1,4 +1,4 @@
-use crate::config::alt_zz_name;
+use crate::config::{alt_zz_name, strip_zz_suffix};
 use rusqlite::{params, Connection, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,9 @@ struct BundledRecipe {
     critical_success_rate: f64,
     ingredients_json: String,
 }
+
+pub type SnapshotBatchItem = (String, Option<String>, Option<i64>, Option<String>, i64, bool);
+pub type RecipeBatchItem = (String, i64, f64, f64, String);
 
 #[derive(Clone)]
 pub struct Database {
@@ -126,7 +129,9 @@ impl Database {
             let stale_default_items: Vec<String> = {
                 let mut stmt = tx.prepare("SELECT item_name FROM monitored_items WHERE group_name = '기본'")?;
                 let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-                rows.filter_map(|r| r.ok())
+                let all_defaults = rows.collect::<Result<Vec<_>>>()?;
+                all_defaults
+                    .into_iter()
                     .filter(|name| !current_defaults.contains(name.as_str()))
                     .collect()
             };
@@ -184,7 +189,7 @@ impl Database {
             version = 2;
         }
 
-        // 마이그레이션 v3: 기존 DB 잔영/해연 장비 ZZ 접미사 정규화 및 타 테이블 UTC -> KST 일괄 보정
+        // 마이그레이션 v3: 기존 DB monitored_items 테이블의 잔영/해연 장비 ZZ 접미사 정규화
         if version < 3 {
             let tx = conn.transaction()?;
             tx.execute_batch(
@@ -214,26 +219,58 @@ impl Database {
     /// - 이미 레시피 또는 시세 스냅샷이 존재하는 DB에는 아무것도 덮어쓰지 않음 (100% 멱등성)
     /// - 둘 다 존재할 경우 대용량 JSON 파싱 자체를 생략(Lazy Deserialization)
     pub fn seed_bundled_data_if_empty(&self) -> Result<(usize, usize)> {
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let recipe_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM recipes", [], |r| r.get(0))?;
-        let snap_cnt: i64 =
-            conn.query_row("SELECT COUNT(*) FROM market_snapshots", [], |r| r.get(0))?;
+        let (need_recipes, need_snapshots) = {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let recipe_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM recipes", [], |r| r.get(0))?;
+            let snap_cnt: i64 =
+                conn.query_row("SELECT COUNT(*) FROM market_snapshots", [], |r| r.get(0))?;
+            (recipe_cnt == 0, snap_cnt == 0)
+        };
 
-        let need_recipes = recipe_cnt == 0;
-        let need_snapshots = snap_cnt == 0;
         if !need_recipes && !need_snapshots {
             return Ok((0, 0));
         }
 
+        // 대용량 JSON 파싱은 Mutex 락 바깥에서 수행하여 동시 접근 블로킹 최소화
         let payload: BundledSeedPayload = serde_json::from_str(BUNDLED_SEED_JSON)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
+        let parsed_recipe_ingredients: Vec<Vec<String>> = if need_recipes {
+            payload
+                .recipes
+                .iter()
+                .map(|r| match serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(&r.ingredients_json) {
+                    Ok(ings) => ings.into_iter().map(|i| i.display_name).collect(),
+                    Err(e) => {
+                        tracing::warn!(
+                            "내장 시드 레시피 재료 JSON 파싱 실패({}): {}",
+                            r.display_name,
+                            e
+                        );
+                        Vec::new()
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let now_local = local_now_str();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let recipe_cnt_now: i64 = conn.query_row("SELECT COUNT(*) FROM recipes", [], |r| r.get(0))?;
+        let snap_cnt_now: i64 =
+            conn.query_row("SELECT COUNT(*) FROM market_snapshots", [], |r| r.get(0))?;
+        let do_recipes = need_recipes && recipe_cnt_now == 0;
+        let do_snapshots = need_snapshots && snap_cnt_now == 0;
+        if !do_recipes && !do_snapshots {
+            return Ok((0, 0));
+        }
+
         let tx = conn.transaction()?;
         let mut inserted_recipes = 0usize;
         let mut inserted_snapshots = 0usize;
 
-        if need_recipes {
+        if do_recipes {
             let mut stmt_rec = tx.prepare_cached(
                 r#"
                 INSERT OR IGNORE INTO recipes
@@ -245,7 +282,7 @@ impl Database {
                 "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
             )?;
 
-            for r in &payload.recipes {
+            for (r, ing_names) in payload.recipes.iter().zip(parsed_recipe_ingredients.iter()) {
                 inserted_recipes += stmt_rec.execute(params![
                     r.display_name,
                     r.produced_per_craft,
@@ -254,17 +291,13 @@ impl Database {
                     r.ingredients_json,
                     &now_local,
                 ])?;
-                if let Ok(ings) =
-                    serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(&r.ingredients_json)
-                {
-                    for ing in ings {
-                        let _ = stmt_mon.execute(params![ing.display_name, &now_local])?;
-                    }
+                for ing_name in ing_names {
+                    stmt_mon.execute(params![ing_name, &now_local])?;
                 }
             }
         }
 
-        if need_snapshots {
+        if do_snapshots {
             let mut stmt_snap = tx.prepare_cached(
                 r#"
                 INSERT INTO market_snapshots
@@ -351,6 +384,105 @@ impl Database {
         .await
     }
 
+    /// 모니터링 품목 배치 등록 (단일 트랜잭션, 기존 데이터 보존)
+    pub async fn add_monitored_items_batch(&self, items: Vec<(String, String)>) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now_local = local_now_str();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, ?2, ?3)",
+                )?;
+                for (item_name, group_name) in items {
+                    stmt.execute(params![item_name, group_name, &now_local])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 시세 스냅샷 배치 저장 (단일 트랜잭션, OS 로컬 타임존 KST 기준)
+    pub async fn insert_snapshots_batch(
+        &self,
+        snapshots: Vec<SnapshotBatchItem>,
+    ) -> Result<()> {
+        if snapshots.is_empty() {
+            return Ok(());
+        }
+        let now_local = local_now_str();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO market_snapshots (item_name, rarity, star, season, min_unit_price, in_stock, scraped_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "#,
+                )?;
+                for (item_name, rarity, star, season, min_unit_price, in_stock) in snapshots {
+                    stmt.execute(params![
+                        item_name,
+                        rarity,
+                        star,
+                        season,
+                        min_unit_price,
+                        in_stock as i64,
+                        &now_local
+                    ])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 레시피 배치 Upsert (단일 트랜잭션)
+    pub async fn upsert_recipes_batch(
+        &self,
+        recipes: Vec<RecipeBatchItem>,
+    ) -> Result<()> {
+        if recipes.is_empty() {
+            return Ok(());
+        }
+        let now_local = local_now_str();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO recipes (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    ON CONFLICT(display_name) DO UPDATE SET
+                        produced_per_craft = excluded.produced_per_craft,
+                        success_rate = excluded.success_rate,
+                        critical_success_rate = excluded.critical_success_rate,
+                        ingredients_json = excluded.ingredients_json,
+                        updated_at = excluded.updated_at
+                    "#,
+                )?;
+                for (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json) in recipes {
+                    stmt.execute(params![
+                        display_name,
+                        produced_per_craft,
+                        success_rate,
+                        critical_success_rate,
+                        ingredients_json,
+                        &now_local
+                    ])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// 모니터링 품목 제거
     pub async fn remove_monitored_item(&self, item_name: &str) -> Result<()> {
         let item_name = item_name.to_string();
@@ -422,19 +554,20 @@ impl Database {
         .await
     }
 
-    /// 모든 아이템의 최신 최저가 일괄 조회
+    /// 모든 아이템의 최신 최저가 일괄 조회 (scraped_at DESC, id DESC 기준 통일)
     #[allow(dead_code)]
     pub async fn get_all_latest_prices(&self) -> Result<Vec<(String, i64)>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT item_name, min_unit_price
-                FROM market_snapshots
-                WHERE id IN (
-                    SELECT MAX(id)
+                FROM (
+                    SELECT
+                        item_name, min_unit_price,
+                        ROW_NUMBER() OVER (PARTITION BY item_name ORDER BY scraped_at DESC, id DESC) AS rn
                     FROM market_snapshots
-                    GROUP BY item_name
                 )
+                WHERE rn = 1
                 "#,
             )?;
             let rows = stmt.query_map([], |row| {
@@ -552,7 +685,7 @@ impl Database {
             let mut grouped: HashMap<String, Vec<SnapshotRecord>> = HashMap::new();
             for r in rows {
                 let rec = r?;
-                let base_key = rec.item_name.trim_end_matches("ZZ").to_string();
+                let base_key = strip_zz_suffix(&rec.item_name).to_string();
                 grouped.entry(base_key).or_default().push(rec);
             }
 
