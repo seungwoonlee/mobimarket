@@ -72,11 +72,11 @@ impl Collector {
             return Err("게임 클라이언트 미연동".to_string());
         }
 
-        // 2. 레시피 동기화 (잔영 / 해연 중심) 및 재료 품목 자동 모니터링 등록 (배치 트랜잭션)
+        // 2. 레시피 동기화 (잔영 / 서리 / 해연 / 혹한 중심) 및 재료 품목 자동 모니터링 등록 (배치 트랜잭션)
         match self.cli.get_craftable_items().await {
             Ok(craft_data) => {
                 info!(
-                    "총 {}개의 제작 레시피 수신 완료. 잔영/해연 동기화 중...",
+                    "총 {}개의 제작 레시피 수신 완료. 잔영/서리/해연/혹한 동기화 중...",
                     craft_data.items.len()
                 );
                 let mut recipe_batch = Vec::new();
@@ -84,7 +84,11 @@ impl Collector {
                 let mut seen_ing = HashSet::new();
 
                 for item in craft_data.items {
-                    if item.display_name.contains("잔영") || item.display_name.contains("해연") {
+                    if item.display_name.contains("잔영")
+                        || item.display_name.contains("서리")
+                        || item.display_name.contains("해연")
+                        || item.display_name.contains("혹한")
+                    {
                         let ingredients_json =
                             serde_json::to_string(&item.ingredients).unwrap_or_default();
                         recipe_batch.push((
@@ -130,7 +134,7 @@ impl Collector {
 
         let mut seen_names: HashSet<String> = names.iter().cloned().collect();
 
-        // 잔영/해연 레시피의 하위 재료들 및 완제품 이름들도 모니터링 대상에 포함 (O(1) 중복 체크)
+        // 잔영/서리/해연/혹한 레시피의 하위 재료들 및 완제품 이름들도 모니터링 대상에 포함 (O(1) 중복 체크)
         if let Ok(recipes) = self.db.get_recipes(None).await {
             for r in recipes {
                 if seen_names.insert(r.display_name.clone()) {
