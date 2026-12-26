@@ -11,6 +11,41 @@ const ERROR_PREVIEW_CHARS: usize = 200;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+/// 표준 Base64 인코더 (Zero-Dependency 유지용)
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Windows 레거시 콘솔 코드페이지(CP949) 손실 방지를 위해 비ASCII 본문을 `base64:<UTF-8>` 형태로 변환
+pub fn encode_cli_body_if_non_ascii(body: &str) -> String {
+    if body.is_ascii() {
+        body.to_string()
+    } else {
+        format!("base64:{}", encode_base64(body.as_bytes()))
+    }
+}
+
 fn truncate_preview(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let preview: String = chars.by_ref().take(max_chars).collect();
@@ -150,14 +185,15 @@ impl CliClient {
     /// 마켓 시세 일괄 조회 (names 배열)
     pub async fn get_market_prices(&self, names: &[String]) -> Result<MarketPricesResponse, String> {
         let body = serde_json::json!({ "names": names }).to_string();
-        if body.len() > 28_000 {
+        let encoded = encode_cli_body_if_non_ascii(&body);
+        if encoded.len() > 28_000 {
             return Err(format!(
                 "get_market_prices 요청 인자가 명령줄 안전 한도를 초과했습니다 ({} bytes)",
-                body.len()
+                encoded.len()
             ));
         }
         let stdout = self
-            .run_cli_stdout(&["get_market_prices", &body], "get_market_prices")
+            .run_cli_stdout(&["get_market_prices", &encoded], "get_market_prices")
             .await?;
         serde_json::from_str::<MarketPricesResponse>(&stdout).map_err(|e| {
             format!(
@@ -230,8 +266,9 @@ impl CliClient {
             );
         }
         let body = serde_json::Value::Object(map).to_string();
+        let encoded = encode_cli_body_if_non_ascii(&body);
         let stdout = self
-            .run_cli_stdout(&["get_market_price_detail", &body], "get_market_price_detail")
+            .run_cli_stdout(&["get_market_price_detail", &encoded], "get_market_price_detail")
             .await?;
         serde_json::from_str::<MarketPriceDetail>(&stdout).map_err(|e| {
             format!(
@@ -264,6 +301,20 @@ impl CliClient {
         serde_json::from_str::<Vec<CurrencyEntry>>(&stdout).map_err(|e| {
             format!(
                 "get_currencies JSON 파싱 실패: {} (출력: {})",
+                e,
+                truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
+            )
+        })
+    }
+
+    /// 일간/주간 성장 가이드 조회 (get_growth_guide)
+    pub async fn get_growth_guide(&self) -> Result<GrowthGuideResponse, String> {
+        let stdout = self
+            .run_cli_stdout(&["get_growth_guide"], "get_growth_guide")
+            .await?;
+        serde_json::from_str::<GrowthGuideResponse>(&stdout).map_err(|e| {
+            format!(
+                "get_growth_guide JSON 파싱 실패: {} (출력: {})",
                 e,
                 truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
             )

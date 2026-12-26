@@ -20,6 +20,8 @@ pub struct SnapshotRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecipeRecord {
     pub display_name: String,
+    #[serde(default)]
+    pub variant: Option<i64>,
     pub produced_per_craft: i64,
     pub success_rate: f64,
     pub critical_success_rate: f64,
@@ -56,7 +58,7 @@ struct BundledRecipe {
 }
 
 pub type SnapshotBatchItem = (String, Option<String>, Option<i64>, Option<String>, i64, bool);
-pub type RecipeBatchItem = (String, i64, f64, f64, String);
+pub type RecipeBatchItem = (String, Option<i64>, i64, f64, f64, String);
 
 #[derive(Clone)]
 pub struct Database {
@@ -97,6 +99,7 @@ impl Database {
             -- 2. 제작 레시피 테이블
             CREATE TABLE IF NOT EXISTS recipes (
                 display_name TEXT PRIMARY KEY,
+                variant INTEGER,
                 produced_per_craft INTEGER NOT NULL DEFAULT 1,
                 success_rate REAL DEFAULT 100.0,
                 critical_success_rate REAL DEFAULT 0.0,
@@ -207,6 +210,30 @@ impl Database {
                 PRAGMA user_version = 3;
                 "#,
             )?;
+            tx.commit()?;
+            version = 3;
+        }
+
+        // 마이그레이션 v4: recipes.variant 컬럼 멱등 추가(해연·혹한 등 변형 레시피) 및 서리·혹한 신규 재료 자동 등록
+        if version < 4 {
+            let tx = conn.transaction()?;
+            let has_variant: bool = {
+                let mut stmt = tx.prepare("PRAGMA table_info(recipes)")?;
+                let cols = stmt
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<Result<Vec<_>>>()?;
+                cols.iter().any(|c| c == "variant")
+            };
+            if !has_variant {
+                tx.execute("ALTER TABLE recipes ADD COLUMN variant INTEGER;", [])?;
+            }
+            for &name in crate::config::GROUP_MATERIALS {
+                tx.execute(
+                    "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
+                    params![name, &now_local],
+                )?;
+            }
+            tx.execute("PRAGMA user_version = 4;", [])?;
             tx.commit()?;
         }
 
@@ -456,9 +483,10 @@ impl Database {
             {
                 let mut stmt = tx.prepare_cached(
                     r#"
-                    INSERT INTO recipes (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    INSERT INTO recipes (display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                     ON CONFLICT(display_name) DO UPDATE SET
+                        variant = excluded.variant,
                         produced_per_craft = excluded.produced_per_craft,
                         success_rate = excluded.success_rate,
                         critical_success_rate = excluded.critical_success_rate,
@@ -466,9 +494,10 @@ impl Database {
                         updated_at = excluded.updated_at
                     "#,
                 )?;
-                for (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json) in recipes {
+                for (display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json) in recipes {
                     stmt.execute(params![
                         display_name,
+                        variant,
                         produced_per_craft,
                         success_rate,
                         critical_success_rate,
@@ -704,10 +733,31 @@ impl Database {
         .await
     }
 
-    /// 레시피 일괄 Upsert
+    /// 레시피 단건 Upsert (기존 시그니처 호환, variant=None)
     pub async fn upsert_recipe(
         &self,
         display_name: &str,
+        produced_per_craft: i64,
+        success_rate: f64,
+        critical_success_rate: f64,
+        ingredients_json: &str,
+    ) -> Result<()> {
+        self.upsert_recipe_with_variant(
+            display_name,
+            None,
+            produced_per_craft,
+            success_rate,
+            critical_success_rate,
+            ingredients_json,
+        )
+        .await
+    }
+
+    /// 레시피 단건 Upsert (variant 지정 가능)
+    pub async fn upsert_recipe_with_variant(
+        &self,
+        display_name: &str,
+        variant: Option<i64>,
         produced_per_craft: i64,
         success_rate: f64,
         critical_success_rate: f64,
@@ -719,39 +769,41 @@ impl Database {
         self.with_conn(move |conn| {
             conn.execute(
                 r#"
-                INSERT INTO recipes (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                INSERT INTO recipes (display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                 ON CONFLICT(display_name) DO UPDATE SET
+                    variant = excluded.variant,
                     produced_per_craft = excluded.produced_per_craft,
                     success_rate = excluded.success_rate,
                     critical_success_rate = excluded.critical_success_rate,
                     ingredients_json = excluded.ingredients_json,
                     updated_at = excluded.updated_at
                 "#,
-                params![display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, now_local],
+                params![display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json, now_local],
             )?;
             Ok(())
         })
         .await
     }
 
-    /// 전체 레시피 조회 (잔영 및 해연 필터 지원)
+    /// 전체 레시피 조회 (잔영/서리/해연/혹한 필터 지원)
     pub async fn get_recipes(&self, pattern: Option<&str>) -> Result<Vec<RecipeRecord>> {
         let pattern = pattern.map(|p| format!("%{}%", p));
         self.with_conn(move |conn| {
             let mut list = Vec::new();
             if let Some(filter) = pattern {
                 let mut stmt = conn.prepare(
-                    "SELECT display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at FROM recipes WHERE display_name LIKE ?1 ORDER BY display_name ASC"
+                    "SELECT display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at FROM recipes WHERE display_name LIKE ?1 ORDER BY display_name ASC"
                 )?;
                 let rows = stmt.query_map(params![filter], |row| {
                     Ok(RecipeRecord {
                         display_name: row.get(0)?,
-                        produced_per_craft: row.get(1)?,
-                        success_rate: row.get(2)?,
-                        critical_success_rate: row.get(3)?,
-                        ingredients_json: row.get(4)?,
-                        updated_at: row.get(5)?,
+                        variant: row.get(1)?,
+                        produced_per_craft: row.get(2)?,
+                        success_rate: row.get(3)?,
+                        critical_success_rate: row.get(4)?,
+                        ingredients_json: row.get(5)?,
+                        updated_at: row.get(6)?,
                     })
                 })?;
                 for r in rows {
@@ -759,16 +811,17 @@ impl Database {
                 }
             } else {
                 let mut stmt = conn.prepare(
-                    "SELECT display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at FROM recipes ORDER BY display_name ASC"
+                    "SELECT display_name, variant, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at FROM recipes ORDER BY display_name ASC"
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(RecipeRecord {
                         display_name: row.get(0)?,
-                        produced_per_craft: row.get(1)?,
-                        success_rate: row.get(2)?,
-                        critical_success_rate: row.get(3)?,
-                        ingredients_json: row.get(4)?,
-                        updated_at: row.get(5)?,
+                        variant: row.get(1)?,
+                        produced_per_craft: row.get(2)?,
+                        success_rate: row.get(3)?,
+                        critical_success_rate: row.get(4)?,
+                        ingredients_json: row.get(5)?,
+                        updated_at: row.get(6)?,
                     })
                 })?;
                 for r in rows {

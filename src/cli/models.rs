@@ -6,6 +6,18 @@ pub struct CliStatus {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LivingSkillEntry {
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    #[serde(rename = "Level")]
+    pub level: i64,
+    #[serde(rename = "Exp", default)]
+    pub exp: Option<i64>,
+    #[serde(rename = "MaxExp", default)]
+    pub max_exp: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MyInfoResponse {
     #[serde(rename = "Title")]
@@ -16,6 +28,8 @@ pub struct MyInfoResponse {
     pub level: Option<i64>,
     #[serde(rename = "EnabledCombatJobDisplayName")]
     pub job_name: Option<String>,
+    #[serde(rename = "LivingSkills", default)]
+    pub living_skills: Vec<LivingSkillEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +112,18 @@ pub fn craft_reason_label(reason: &str) -> &'static str {
         "ingredient_locked" => "재료 잠금됨",
         "insufficient_transfer_cost" => "이동 비용 부족",
         _ => "제작 조건 미충족",
+    }
+}
+
+/// CLI 가공 불가 Reason 코드 -> 한글 라벨 변환 (get_alterable_items / execute_altering)
+pub fn alter_reason_label(reason: &str) -> &'static str {
+    match reason {
+        "queue_full" => "가공 대기열 가득 참",
+        "insufficient_facility_level" => "시설 레벨 부족",
+        "not_enough_ingredient" => "재료 부족",
+        "ingredient_locked" => "재료 잠금됨",
+        "insufficient_transfer_cost" => "이동 비용 부족",
+        _ => "가공 조건 미충족",
     }
 }
 
@@ -201,4 +227,32 @@ pub fn find_currency_amount(entries: &[CurrencyEntry], target_name: &str) -> Opt
         .iter()
         .find(|e| e.display_name == target_name)
         .map(|e| e.amount)
+}
+
+/// get_growth_guide 개별 성장 가이드 콘텐츠 항목
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrowthGuideContent {
+    #[serde(rename = "Target")]
+    pub target: String,
+    #[serde(rename = "DayType")]
+    pub day_type: String, // "Daily" | "Weekly"
+    #[serde(rename = "IsUnlocked", default)]
+    pub is_unlocked: bool,
+    #[serde(rename = "IsCompleted", default)]
+    pub is_completed: Option<bool>,
+    #[serde(rename = "RemainingCount", default)]
+    pub remaining_count: Option<i64>,
+    #[serde(rename = "MaxCount", default)]
+    pub max_count: Option<i64>,
+    #[serde(rename = "OwnedAmount", default)]
+    pub owned_amount: Option<i64>,
+    #[serde(rename = "UnlockHint", default)]
+    pub unlock_hint: Option<String>,
+}
+
+/// get_growth_guide 응답 모델
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GrowthGuideResponse {
+    #[serde(rename = "Contents", default)]
+    pub contents: Vec<GrowthGuideContent>,
 }
