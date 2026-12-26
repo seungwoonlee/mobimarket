@@ -1,6 +1,7 @@
+use mobi_market::cli::client::encode_cli_body_if_non_ascii;
 use mobi_market::cli::models::{
-    craft_reason_label, find_currency_amount, AlteringWorksResponse, CraftItem, CurrencyEntry,
-    FavoriteMarketResponse, MarketPriceDetail,
+    alter_reason_label, craft_reason_label, find_currency_amount, AlteringWorksResponse, CraftItem,
+    CurrencyEntry, FavoriteMarketResponse, GrowthGuideResponse, MarketPriceDetail, MyInfoResponse,
 };
 
 #[test]
@@ -106,4 +107,78 @@ fn currencies_response_extracts_deca_and_spirit_wings() {
     assert_eq!(find_currency_amount(&entries, "데카"), Some(14738));
     assert_eq!(find_currency_amount(&entries, "정령의 날개"), Some(97562));
     assert_eq!(find_currency_amount(&entries, "없는재화"), None);
+}
+
+#[test]
+fn my_info_parses_living_skills_with_optional_exp() {
+    let raw = r#"{
+        "Title": "궁수",
+        "RealmName": "아이라",
+        "Level": 100,
+        "EnabledCombatJobDisplayName": "궁수",
+        "LivingSkills": [
+            {"DisplayName": "대장 기술", "Level": 16, "Exp": 2240, "MaxExp": 3175},
+            {"DisplayName": "연금술", "Level": 10}
+        ]
+    }"#;
+    let info: MyInfoResponse = serde_json::from_str(raw).unwrap();
+    assert_eq!(info.living_skills.len(), 2);
+    assert_eq!(info.living_skills[0].display_name, "대장 기술");
+    assert_eq!(info.living_skills[0].level, 16);
+    assert_eq!(info.living_skills[0].exp, Some(2240));
+    assert_eq!(info.living_skills[0].max_exp, Some(3175));
+    assert_eq!(info.living_skills[1].exp, None);
+    assert_eq!(info.living_skills[1].max_exp, None);
+}
+
+#[test]
+fn growth_guide_parses_unlocked_and_locked_contents() {
+    let raw = r#"{
+        "Contents": [
+            {
+                "Target": "던전",
+                "DayType": "Daily",
+                "IsUnlocked": true,
+                "IsCompleted": false,
+                "OwnedAmount": 12
+            },
+            {
+                "Target": "레이드",
+                "DayType": "Weekly",
+                "IsUnlocked": false,
+                "UnlockHint": "레벨 80 달성 시 해금"
+            }
+        ]
+    }"#;
+    let guide: GrowthGuideResponse = serde_json::from_str(raw).unwrap();
+    assert_eq!(guide.contents.len(), 2);
+    assert!(guide.contents[0].is_unlocked);
+    assert_eq!(guide.contents[0].owned_amount, Some(12));
+    assert!(!guide.contents[1].is_unlocked);
+    assert_eq!(
+        guide.contents[1].unlock_hint.as_deref(),
+        Some("레벨 80 달성 시 해금")
+    );
+}
+
+#[test]
+fn alter_reason_label_handles_queue_full_and_fallback() {
+    assert_eq!(alter_reason_label("queue_full"), "가공 대기열 가득 참");
+    assert_eq!(alter_reason_label("not_enough_ingredient"), "재료 부족");
+    assert_eq!(alter_reason_label("unknown"), "가공 조건 미충족");
+}
+
+#[test]
+fn encode_cli_body_handles_ascii_korean_and_padding() {
+    // ASCII는 원문 유지
+    assert_eq!(
+        encode_cli_body_if_non_ascii(r#"{"favorites":true}"#),
+        r#"{"favorites":true}"#
+    );
+    // 스킬 문서 예시: "안녕" (6바이트, 패딩 없음)
+    assert_eq!(encode_cli_body_if_non_ascii("안녕"), "base64:7JWI64WV");
+    // 패딩 '==' (1바이트 추가: "안녕" + "a" = 7바이트)
+    assert_eq!(encode_cli_body_if_non_ascii("안녕a"), "base64:7JWI64WVYQ==");
+    // 패딩 '=' (2바이트 추가: "안녕" + "ab" = 8바이트)
+    assert_eq!(encode_cli_body_if_non_ascii("안녕ab"), "base64:7JWI64WVYWI=");
 }

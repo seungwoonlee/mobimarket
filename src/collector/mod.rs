@@ -93,6 +93,7 @@ impl Collector {
                             serde_json::to_string(&item.ingredients).unwrap_or_default();
                         recipe_batch.push((
                             item.display_name,
+                            item.variant,
                             item.produced_per_craft,
                             item.success_rate,
                             item.critical_success_rate,

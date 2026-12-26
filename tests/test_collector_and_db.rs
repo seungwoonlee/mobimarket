@@ -116,3 +116,93 @@ async fn test_bundled_seed_injection_sanitized_and_idempotent() {
     let (_, snap_existing) = db_existing.seed_bundled_data_if_empty().unwrap();
     assert_eq!(snap_existing, 0);
 }
+
+#[tokio::test]
+async fn test_recipes_variant_migration_and_roundtrip() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("test_variant_migration.db");
+
+    // 1. 구버전 스키마(variant 컬럼 없음, user_version=3) 시뮬레이션
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE market_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_name TEXT NOT NULL,
+                rarity TEXT,
+                star INTEGER,
+                season TEXT,
+                min_unit_price INTEGER NOT NULL,
+                in_stock INTEGER NOT NULL,
+                scraped_at DATETIME DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE TABLE recipes (
+                display_name TEXT PRIMARY KEY,
+                produced_per_craft INTEGER NOT NULL DEFAULT 1,
+                success_rate REAL DEFAULT 100.0,
+                critical_success_rate REAL DEFAULT 0.0,
+                ingredients_json TEXT NOT NULL,
+                updated_at DATETIME DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE TABLE monitored_items (
+                item_name TEXT PRIMARY KEY,
+                group_name TEXT,
+                added_at DATETIME DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE TABLE favorites (
+                item_name TEXT PRIMARY KEY,
+                created_at DATETIME DEFAULT (datetime('now', 'localtime'))
+            );
+            PRAGMA user_version = 3;
+            "#,
+        )
+        .unwrap();
+    }
+
+    // 2. Database::new 실행 시 마이그레이션 v4가 멱등 적용되어야 함
+    let db = Database::new(&db_path).unwrap();
+    let items = db.get_monitored_items().await.unwrap();
+    assert!(items.contains(&"흑철강괴".to_string()));
+    assert!(items.contains(&"특급 목재+".to_string()));
+    assert!(items.contains(&"특급 가죽+".to_string()));
+    assert!(items.contains(&"특급 옷감+".to_string()));
+    assert!(items.contains(&"세공된 가넷ZZ".to_string()));
+
+    // 3. variant 포함 배치 저장 및 단건 저장/조회 검증
+    db.upsert_recipes_batch(vec![
+        (
+            "해연의 숏소드ZZ".to_string(),
+            Some(1),
+            1,
+            60.0,
+            12.0,
+            "[]".to_string(),
+        ),
+        (
+            "잔영의 숏소드ZZ".to_string(),
+            None,
+            1,
+            70.0,
+            12.0,
+            "[]".to_string(),
+        ),
+    ])
+    .await
+    .unwrap();
+    db.upsert_recipe_with_variant("혹한의 숏소드ZZ", Some(1), 1, 60.0, 12.0, "[]")
+        .await
+        .unwrap();
+
+    let all = db.get_recipes(None).await.unwrap();
+    let haeyeon = all.iter().find(|r| r.display_name == "해연의 숏소드ZZ").unwrap();
+    let janyeong = all.iter().find(|r| r.display_name == "잔영의 숏소드ZZ").unwrap();
+    let hokhan = all.iter().find(|r| r.display_name == "혹한의 숏소드ZZ").unwrap();
+    assert_eq!(haeyeon.variant, Some(1));
+    assert_eq!(janyeong.variant, None);
+    assert_eq!(hokhan.variant, Some(1));
+
+    let filtered = db.get_recipes(Some("혹한")).await.unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].variant, Some(1));
+}
