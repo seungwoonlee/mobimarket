@@ -1,0 +1,51 @@
+name: Deploy Shared Market Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "web/**"
+      - "data/bundled_seed.json"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare static site
+        # 배포 전 최신 시세 반영 시 로컬에서 scripts/export_bundled_seed.py를 실행해 data/bundled_seed.json을 커밋한다.
+        run: |
+          mkdir -p _site
+          cp web/index.html _site/index.html
+          if [ -f web/market_data.json ]; then
+            cp web/market_data.json _site/market_data.json
+          fi
+          cp data/bundled_seed.json _site/shared_market.json
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
