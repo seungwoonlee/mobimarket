@@ -37,8 +37,20 @@ pub const GROUP_SOUL_STONES: &[&str] = &[
     "한파의 영혼석",
 ];
 
-/// 주기 수집 시 자동 발견할 상자류/컬렉션 마켓 검색 키워드
-pub const AUTO_DISCOVER_KEYWORDS: &[&str] = &["선택 상자", "패키지", "모자 상자", "컬렉션"];
+/// 주기 수집 시 자동 발견할 상자류/컬렉션 및 주요 장비 시리즈 마켓 검색 키워드
+pub const AUTO_DISCOVER_KEYWORDS: &[&str] = &[
+    "선택 상자",
+    "패키지",
+    "모자 상자",
+    "컬렉션",
+    "잔영",
+    "서리",
+    "해연",
+    "혹한",
+];
+
+/// 주요 장비 시리즈 키워드 (매물 없어도 주요 품목에 항상 표시)
+pub const SERIES_EQUIPMENT_KEYWORDS: &[&str] = &["잔영", "서리", "해연", "혹한"];
 
 pub const GROUP_BOXES: &[&str] = &[
     // 선택 상자 (9종)
