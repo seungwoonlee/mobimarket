@@ -44,6 +44,31 @@ async fn merge_shared_json_inserts_and_deduplicates() {
 }
 
 #[tokio::test]
+async fn merge_shared_json_registers_series_equipment_in_monitored_even_without_snapshots() {
+    let dir = tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test.db")).unwrap();
+    let payload = serde_json::json!({
+        "recipes": [
+            {
+                "display_name": "서리의 신규 대검ZZ",
+                "produced_per_craft": 1,
+                "success_rate": 100.0,
+                "critical_success_rate": 0.0,
+                "ingredients_json": "[]"
+            }
+        ],
+        "snapshots": []
+    })
+    .to_string();
+
+    let (rec, snap) = db.merge_shared_json(&payload).await.unwrap();
+    assert_eq!((rec, snap), (1, 0));
+
+    let monitored = db.get_monitored_items().await.unwrap();
+    assert!(monitored.contains(&"서리의 신규 대검ZZ".to_string()));
+}
+
+#[tokio::test]
 async fn merge_shared_json_preserves_favorites_and_rejects_bad_json() {
     let dir = tempdir().unwrap();
     let db = Database::new(&dir.path().join("test.db")).unwrap();

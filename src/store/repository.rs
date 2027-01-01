@@ -235,6 +235,26 @@ impl Database {
             }
             tx.execute("PRAGMA user_version = 4;", [])?;
             tx.commit()?;
+            version = 4;
+        }
+
+        // 마이그레이션 v5: recipes의 잔영/서리/해연/혹한 장비 전체를 주요 품목(monitored_items)에 등록
+        if version < 5 {
+            let tx = conn.transaction()?;
+            tx.execute(
+                r#"
+                INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at)
+                SELECT display_name, '기본', ?1
+                FROM recipes
+                WHERE display_name LIKE '%잔영%'
+                   OR display_name LIKE '%서리%'
+                   OR display_name LIKE '%해연%'
+                   OR display_name LIKE '%혹한%'
+                "#,
+                params![&now_local],
+            )?;
+            tx.execute("PRAGMA user_version = 5;", [])?;
+            tx.commit()?;
         }
 
         Ok(Self {
@@ -308,6 +328,9 @@ impl Database {
             let mut stmt_mon = tx.prepare_cached(
                 "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
             )?;
+            let mut stmt_mon_base = tx.prepare_cached(
+                "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '기본', ?2)",
+            )?;
 
             for (r, ing_names) in payload.recipes.iter().zip(parsed_recipe_ingredients.iter()) {
                 inserted_recipes += stmt_rec.execute(params![
@@ -318,6 +341,12 @@ impl Database {
                     r.ingredients_json,
                     &now_local,
                 ])?;
+                if crate::config::SERIES_EQUIPMENT_KEYWORDS
+                    .iter()
+                    .any(|kw| r.display_name.contains(kw))
+                {
+                    stmt_mon_base.execute(params![r.display_name, &now_local])?;
+                }
                 for ing_name in ing_names {
                     stmt_mon.execute(params![ing_name, &now_local])?;
                 }
@@ -407,6 +436,9 @@ impl Database {
                 let mut stmt_mon = tx.prepare_cached(
                     "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
                 )?;
+                let mut stmt_mon_base = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '기본', ?2)",
+                )?;
 
                 for (r, ing_names) in payload.recipes.iter().zip(parsed_recipe_ingredients.iter()) {
                     inserted_recipes += stmt_rec.execute(params![
@@ -417,6 +449,12 @@ impl Database {
                         r.ingredients_json,
                         &now_local,
                     ])?;
+                    if crate::config::SERIES_EQUIPMENT_KEYWORDS
+                        .iter()
+                        .any(|kw| r.display_name.contains(kw))
+                    {
+                        stmt_mon_base.execute(params![r.display_name, &now_local])?;
+                    }
                     for ing_name in ing_names {
                         stmt_mon.execute(params![ing_name, &now_local])?;
                     }

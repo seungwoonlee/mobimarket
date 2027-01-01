@@ -4423,17 +4423,21 @@ fn collect_series_items(
             out.push(r.display_name.clone());
         }
     }
-    if out.is_empty() {
-        for s in monitored_items {
-            if s.contains(series) && seen.insert(strip_zz_suffix(s).to_string()) {
-                out.push(s.clone());
-            }
+    for s in monitored_items {
+        if s.contains(series)
+            && job_ok(s)
+            && seen.insert(strip_zz_suffix(s).to_string())
+        {
+            out.push(s.clone());
         }
-        for s in latest_prices.keys() {
-            let base = strip_zz_suffix(s);
-            if base.contains(series) && seen.insert(base.to_string()) {
-                out.push(base.to_string());
-            }
+    }
+    for s in latest_prices.keys() {
+        let base = strip_zz_suffix(s);
+        if base.contains(series)
+            && job_ok(base)
+            && seen.insert(base.to_string())
+        {
+            out.push(base.to_string());
         }
     }
     out
