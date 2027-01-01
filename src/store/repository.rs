@@ -352,6 +352,117 @@ impl Database {
         Ok((inserted_recipes, inserted_snapshots))
     }
 
+    /// 원격 공유 시세 JSON(BundledSeedPayload 형식)을 로컬 DB에 중복 없이 병합한다.
+    /// 기존 favorites, '사용자 추가' 품목, 로컬 레시피(Owned 포함)는 덮어쓰지 않는다.
+    pub async fn merge_shared_json(&self, json_str: &str) -> Result<(usize, usize)> {
+        let payload: BundledSeedPayload = serde_json::from_str(json_str)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+        let parsed_recipe_ingredients: Vec<Vec<String>> = payload
+            .recipes
+            .iter()
+            .map(
+                |r| match serde_json::from_str::<Vec<crate::cli::CraftIngredient>>(
+                    &r.ingredients_json,
+                ) {
+                    Ok(ings) => ings.into_iter().map(|i| i.display_name).collect(),
+                    Err(e) => {
+                        tracing::warn!(
+                            "공유 시세 레시피 재료 JSON 파싱 실패({}): {}",
+                            r.display_name,
+                            e
+                        );
+                        Vec::new()
+                    }
+                },
+            )
+            .collect();
+
+        let now_local = local_now_str();
+        self.with_conn(move |conn| {
+            let mut existing_keys: std::collections::HashSet<(String, String)> = {
+                let mut stmt =
+                    conn.prepare_cached("SELECT item_name, scraped_at FROM market_snapshots")?;
+                let rows =
+                    stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+                let mut set = std::collections::HashSet::new();
+                for r in rows {
+                    set.insert(r?);
+                }
+                set
+            };
+
+            let tx = conn.transaction()?;
+            let mut inserted_recipes = 0usize;
+            let mut inserted_snapshots = 0usize;
+
+            {
+                let mut stmt_rec = tx.prepare_cached(
+                    r#"
+                    INSERT OR IGNORE INTO recipes
+                        (display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "#,
+                )?;
+                let mut stmt_mon = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO monitored_items (item_name, group_name, added_at) VALUES (?1, '재료', ?2)",
+                )?;
+
+                for (r, ing_names) in payload.recipes.iter().zip(parsed_recipe_ingredients.iter()) {
+                    inserted_recipes += stmt_rec.execute(params![
+                        r.display_name,
+                        r.produced_per_craft,
+                        r.success_rate,
+                        r.critical_success_rate,
+                        r.ingredients_json,
+                        &now_local,
+                    ])?;
+                    for ing_name in ing_names {
+                        stmt_mon.execute(params![ing_name, &now_local])?;
+                    }
+                }
+            }
+
+            {
+                let mut stmt_snap = tx.prepare_cached(
+                    r#"
+                    INSERT INTO market_snapshots
+                        (item_name, rarity, star, season, min_unit_price, in_stock, scraped_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "#,
+                )?;
+
+                for BundledSnapshot(
+                    item_name,
+                    rarity,
+                    star,
+                    season,
+                    min_price,
+                    in_stock,
+                    scraped_at,
+                ) in &payload.snapshots
+                {
+                    let key = (item_name.clone(), scraped_at.clone());
+                    if existing_keys.insert(key) {
+                        inserted_snapshots += stmt_snap.execute(params![
+                            item_name,
+                            rarity,
+                            star,
+                            season,
+                            min_price,
+                            in_stock,
+                            scraped_at,
+                        ])?;
+                    }
+                }
+            }
+
+            tx.commit()?;
+            Ok((inserted_recipes, inserted_snapshots))
+        })
+        .await
+    }
+
     /// 동기 rusqlite 작업을 Tokio blocking 스레드 풀로 오프로딩하는 공용 헬퍼
     async fn with_conn<T, F>(&self, f: F) -> Result<T>
     where

@@ -86,6 +86,11 @@ enum AppAsyncEvent {
         fav_added: bool,
         error: Option<String>,
     },
+    SharedMarketSynced {
+        recipes_added: usize,
+        snapshots_added: usize,
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,6 +238,8 @@ pub struct MobiMarketApp {
     rx: Receiver<AppAsyncEvent>,
     refresh_gate: RefreshGate,
     is_retrying_connector: bool,
+    is_syncing_shared: bool,
+    shared_sync_msg: Option<String>,
     last_seen_collection_epoch: u64,
     search_seq: u64,
     calc_seq: u64,
@@ -360,6 +367,8 @@ impl MobiMarketApp {
             rx,
             refresh_gate: RefreshGate::default(),
             is_retrying_connector: false,
+            is_syncing_shared: false,
+            shared_sync_msg: None,
             last_seen_collection_epoch: initial_epoch,
             search_seq: 0,
             calc_seq: 0,
@@ -614,8 +623,68 @@ impl MobiMarketApp {
                         self.trigger_refresh(false);
                     }
                 }
+                AppAsyncEvent::SharedMarketSynced {
+                    recipes_added,
+                    snapshots_added,
+                    error,
+                } => {
+                    self.is_syncing_shared = false;
+                    if let Some(e) = error {
+                        self.shared_sync_msg = Some(format!("공유 시세 실패: {}", e));
+                    } else if recipes_added == 0 && snapshots_added == 0 {
+                        self.shared_sync_msg =
+                            Some("공유 시세가 이미 최신 상태입니다.".to_string());
+                    } else {
+                        self.shared_sync_msg = Some(format!(
+                            "공유 시세 반영: 시세 +{}건, 레시피 +{}건",
+                            snapshots_added, recipes_added
+                        ));
+                        self.trigger_refresh(false);
+                    }
+                }
             }
         }
+    }
+
+    /// 원격 정적 JSON(GitHub Pages)에서 공유 시세를 내려받아 로컬 DB에 병합한다.
+    fn trigger_shared_market_sync(&mut self) {
+        if self.is_syncing_shared {
+            return;
+        }
+        self.is_syncing_shared = true;
+        self.shared_sync_msg = Some("공유 시세를 내려받는 중...".to_string());
+        let db = self.db.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let url = crate::config::get_shared_market_url();
+
+        tokio::spawn(async move {
+            let result = async {
+                let json = crate::store::shared_sync::fetch_shared_market_json(&url).await?;
+                db.merge_shared_json(&json)
+                    .await
+                    .map_err(|e| format!("DB 병합 실패: {}", e))
+            }
+            .await;
+
+            match result {
+                Ok((recipes_added, snapshots_added)) => {
+                    let _ = tx.send(AppAsyncEvent::SharedMarketSynced {
+                        recipes_added,
+                        snapshots_added,
+                        error: None,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(AppAsyncEvent::SharedMarketSynced {
+                        recipes_added: 0,
+                        snapshots_added: 0,
+                        error: Some(e),
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// 비동기 데이터 갱신 트리거 (UI 스레드 블로킹 제거, N+1 DB 쿼리 제거, RAII 잠금 보호)
@@ -1443,6 +1512,26 @@ impl eframe::App for MobiMarketApp {
                         } else {
                             self.collector.request_immediate_run();
                         }
+                    }
+
+                    let shared_tip = self
+                        .shared_sync_msg
+                        .as_deref()
+                        .unwrap_or("GitHub Pages 공유 시세를 받아 로컬 DB에 중복 없이 병합합니다.");
+                    if self.is_syncing_shared {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(
+                                RichText::new("공유 시세 동기화 중...").color(Color32::YELLOW),
+                            ),
+                        )
+                        .on_hover_text(shared_tip);
+                    } else if ui
+                        .button(RichText::new("공유 시세 받기").color(Color32::from_rgb(170, 230, 180)))
+                        .on_hover_text(shared_tip)
+                        .clicked()
+                    {
+                        self.trigger_shared_market_sync();
                     }
 
                     ui.separator();

@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 pub const CLI_PATH: &str = r"C:\Nexon\MabinogiMobile\MabinogiMobile_CLI.exe";
 pub const DEFAULT_COLLECT_INTERVAL_SECS: u64 = 600; // 기본 10분 (600초)
+pub const SHARED_MARKET_URL: &str =
+    "https://seungwoonlee.github.io/mobimarket/shared_market.json";
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const MARKET_FEE_RATE: f64 = 0.10; // 거래소 판매 수수료 (10%)
 
@@ -458,6 +460,17 @@ pub fn get_db_path() -> PathBuf {
     } else {
         PathBuf::from("mobi_market.db")
     }
+}
+
+/// 원격 공유 시세 JSON URL 반환 (환경변수 MOBIMARKET_SHARED_URL 우선)
+pub fn get_shared_market_url() -> String {
+    if let Ok(url) = std::env::var("MOBIMARKET_SHARED_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    SHARED_MARKET_URL.to_string()
 }
 
 /// 숫자 1000단위 콤마 포맷터 (i64::MIN 안전 처리)
