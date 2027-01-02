@@ -1,6 +1,6 @@
 [package]
 name = "mobi_market"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 authors = ["seungwoonlee"]
 description = "Mabinogi Mobile Market Price Tracker & Crafting Cost Calculator"
