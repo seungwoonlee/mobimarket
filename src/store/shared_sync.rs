@@ -8,6 +8,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const MAX_SHARED_JSON_BYTES: usize = 20 * 1024 * 1024; // 20 MB 안전 상한
 const CURL_TIMEOUT_SECS: &str = "15";
+const GH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn validate_http_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
@@ -113,6 +114,9 @@ pub async fn fetch_server_file() -> Result<ServerFile, String> {
 
 /// 공유 파일을 커밋한다. 읽은 뒤 서버 파일이 바뀌었으면 GitHub가 거절하므로 남의 기록을 덮어쓰지 않는다
 pub async fn upload_server_file(json: &str, sha: &str) -> Result<(), String> {
+    if json.len() > MAX_SHARED_JSON_BYTES {
+        return Err("공유 자료가 20 MB를 넘어 올리지 않았습니다. 올리면 다른 사용자가 받을 수 없습니다.".to_string());
+    }
     let body = serde_json::json!({
         "message": format!("data: 공유 시세 업데이트 ({})", chrono::Local::now().format("%Y-%m-%d %H:%M")),
         "content": crate::cli::client::encode_base64(json.as_bytes()),
@@ -125,27 +129,31 @@ pub async fn upload_server_file(json: &str, sha: &str) -> Result<(), String> {
 }
 
 async fn run_gh(args: Vec<String>, stdin: Option<String>) -> Result<String, String> {
-    use std::io::Write;
     use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
 
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new("gh");
-        cmd.args(&args)
-            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().map_err(|e| format!("GitHub CLI(gh) 실행 실패: {e}"))?;
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.args(&args)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let run = async move {
+        let mut child = cmd.spawn()?;
         if let (Some(body), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(body.as_bytes()).map_err(|e| format!("GitHub CLI(gh) 전달 실패: {e}"))?;
+            pipe.write_all(body.as_bytes()).await?;
         }
-        let output = child.wait_with_output().map_err(|e| format!("GitHub CLI(gh) 실행 실패: {e}"))?;
-        if !output.status.success() {
-            return Err(format!("GitHub 요청 실패: {}", preview_text(String::from_utf8_lossy(&output.stderr).trim(), 200)));
-        }
-        String::from_utf8(output.stdout).map_err(|e| format!("GitHub 응답 디코딩 실패: {e}"))
-    })
-    .await
-    .map_err(|e| format!("GitHub 작업 오류: {e}"))?
+        child.wait_with_output().await
+    };
+    let output = tokio::time::timeout(GH_TIMEOUT, run)
+        .await
+        .map_err(|_| format!("GitHub 응답 시간 초과({}초)", GH_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("GitHub CLI(gh) 실행 실패: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("GitHub 요청 실패: {}", preview_text(String::from_utf8_lossy(&output.stderr).trim(), 200)));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("GitHub 응답 디코딩 실패: {e}"))
 }

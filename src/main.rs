@@ -45,8 +45,8 @@ fn main() -> Result<(), eframe::Error> {
             warn!("내장 초기 데이터 적재 중 오류 (무시하고 계속 진행): {}", e);
         }
     }
-    if let Err(e) = rt.block_on(db.merge_bundled_quantities()) {
-        warn!("내장 매물수량 적재 실패 (무시하고 계속 진행): {}", e);
+    if let Err(e) = rt.block_on(db.merge_bundled()) {
+        warn!("내장 최신 시세 적재 실패 (무시하고 계속 진행): {}", e);
     }
 
     // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 30분)

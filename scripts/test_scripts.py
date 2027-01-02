@@ -14,7 +14,6 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import export_bundled_seed
 import export_market_json
 import price_monitor
 
@@ -170,47 +169,6 @@ class ExportScriptsTest(unittest.TestCase):
             self.assertEqual(data["latest_items"][0]["price"], 500)
             self.assertEqual(list(data["history"].keys()), ["공개템"])
             self.assertEqual(data["recipes"][0]["ingredients"][0]["Owned"], 0)
-
-    def test_export_bundled_seed_filters_user_zz_variants_and_resets_owned(self):
-        with tempfile.TemporaryDirectory() as d:
-            tmp = Path(d)
-            db = tmp / "t.db"
-            out = tmp / "bundled_seed.json"
-            _create_full_db(
-                db,
-                recipes=[
-                    ("테스트검", 1, 100.0, 0.0, json.dumps([{"DisplayName": "광석", "Required": 3, "Owned": 42}])),
-                ],
-                monitored=[
-                    ("비공개템", "사용자 추가"),
-                    (None, "사용자 추가"),
-                    ("공개템", "주요 재료"),
-                ],
-                snapshots=[
-                    (1, "비공개템", "일반", 0, 1, 100, 1, "2026-12-01 00:00:00"),
-                    (2, "비공개템ZZ", "일반", 0, 1, 120, 1, "2026-12-01 01:00:00"),
-                    (3, "공개템", "희귀", 0, 1, 300, 1, "2026-12-01 02:00:00"),
-                ],
-            )
-            conn = sqlite3.connect(db)
-            conn.execute("CREATE TABLE item_quantities (item_name TEXT, recorded_at TEXT, quantity INTEGER)")
-            conn.executemany(
-                "INSERT INTO item_quantities VALUES (?, ?, ?)",
-                [
-                    ("공개템", "2026-12-02 00:00:00", 7),
-                    ("공개템", "2026-12-01 00:00:00", 50),
-                    ("비공개템", "2026-12-02 00:00:00", 9),
-                ],
-            )
-            conn.commit()
-            conn.close()
-            export_bundled_seed.export_bundled_seed(source_db=db, output_json=out)
-
-            payload = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(payload["quantities"], [["공개템", "2026-12-02 00:00:00", 7]])
-            self.assertEqual([s[0] for s in payload["snapshots"]], ["공개템"])
-            ings = json.loads(payload["recipes"][0]["ingredients_json"])
-            self.assertEqual(ings[0]["Owned"], 0)
 
 
 if __name__ == "__main__":

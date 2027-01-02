@@ -223,13 +223,18 @@ impl CliClient {
         let stdout = self
             .run_cli_stdout(&["get_market_prices", &encoded], "get_market_prices")
             .await?;
-        serde_json::from_str::<MarketPricesResponse>(&stdout).map_err(|e| {
+        let response = serde_json::from_str::<MarketPricesResponse>(&stdout).map_err(|e| {
             format!(
                 "get_market_prices JSON 파싱 실패: {} (출력: {})",
                 e,
                 truncate_preview(&stdout, ERROR_PREVIEW_CHARS)
             )
-        })
+        })?;
+        // 게임이 조회를 거절하면 종료 코드 0과 함께 Results 없이 error만 온다
+        if response.results.is_none() {
+            return Err(format!("get_market_prices 거절: {}", truncate_preview(&stdout, ERROR_PREVIEW_CHARS)));
+        }
+        Ok(response)
     }
 
     /// 전체 제작 레시피 조회 (get_craftable_items). 응답이 커서 1분 안에는 받아 둔 목록을 돌려준다

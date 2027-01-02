@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Prepare static site
-        # 배포 전 최신 시세 반영 시 로컬에서 scripts/export_bundled_seed.py를 실행해 data/bundled_seed.json을 커밋한다.
+        # 배포 전 최신 시세 반영 시 로컬에서 cargo run --example export_seed를 실행해 data/bundled_seed.json을 커밋한다.
         run: |
           mkdir -p _site
           cp web/index.html _site/index.html

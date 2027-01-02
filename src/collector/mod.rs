@@ -6,6 +6,9 @@ use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 use tracing::{info, warn};
 
+/// 게임이 꺼져 있는 등 수집하지 못했을 때 다시 시도하기까지의 시간. 게임이 없으면 상태 확인 1회로 끝난다
+const RETRY_SECS: u64 = 120;
+
 /// run_once() 종료/취소/패닉 시에도 is_collecting 플래그를 반드시 해제하는 RAII 가드
 struct CollectingGuard {
     flag: Arc<AtomicBool>,
@@ -129,6 +132,7 @@ impl Collector {
         let mut discovered_names: Vec<(String, String)> = Vec::new();
         let mut discovered_snapshots = Vec::new();
         let mut already_collected: HashSet<String> = HashSet::new();
+        let mut all_collected = true;
         match self.cli.get_market_prices(&discover_keywords).await {
             Ok(res) => {
                 if let Some(results) = res.results {
@@ -159,11 +163,13 @@ impl Collector {
                 if !discovered_snapshots.is_empty() {
                     if let Err(e) = self.db.insert_snapshots_batch(discovered_snapshots).await {
                         warn!("자동 발견 상자/컬렉션 스냅샷 저장 실패: {}", e);
+                        all_collected = false;
                     }
                 }
             }
             Err(e) => {
                 warn!("상자류/컬렉션 키워드 자동 발견 실패: {}", e);
+                all_collected = false;
             }
         }
 
@@ -204,7 +210,6 @@ impl Collector {
 
         info!("총 {}개 품목 최저가 시세 수집 시작...", names.len());
         let chunks: Vec<&[String]> = names.chunks(20).collect();
-        let mut all_collected = true;
         let mut matched: HashSet<String> = already_collected.clone();
         let mut unmatched: HashSet<String> = HashSet::new();
         for (idx, chunk) in chunks.iter().enumerate() {
@@ -230,6 +235,7 @@ impl Collector {
                         }
                         if let Err(e) = self.db.insert_snapshots_batch(snapshot_batch).await {
                             warn!("스냅샷 배치 저장 실패: {}", e);
+                            all_collected = false;
                         }
                     }
                 }
@@ -279,10 +285,13 @@ impl Collector {
                 let triggered = self.trigger_now.swap(false, Ordering::AcqRel);
 
                 if triggered || elapsed >= interval {
-                    elapsed = 0;
-                    let _ = self.run_once().await;
+                    let result = self.run_once().await;
+                    // 수집하는 동안 들어온 요청은 방금 수집으로 채워졌으므로 연달아 두 번 돌지 않는다
+                    self.trigger_now.store(false, Ordering::Release);
                     let next_interval = self.interval_secs.load(Ordering::Relaxed).max(1);
-                    self.remaining_secs.store(next_interval, Ordering::Relaxed);
+                    let wait = if result.is_err() { RETRY_SECS.min(next_interval) } else { next_interval };
+                    elapsed = next_interval - wait;
+                    self.remaining_secs.store(wait, Ordering::Relaxed);
                 } else {
                     let rem = interval.saturating_sub(elapsed);
                     self.remaining_secs.store(rem, Ordering::Relaxed);

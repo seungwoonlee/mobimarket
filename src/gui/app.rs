@@ -475,6 +475,9 @@ impl MobiMarketApp {
                 }
                 AppAsyncEvent::RefreshCompleted(payload) => {
                     let queued_refresh = self.refresh_gate.finish();
+                    if payload.cli_connected && !self.cli_connected {
+                        self.price_detail_error = None; // 미연동 때의 오류가 남아 호가 자동 조회를 막지 않게 한다
+                    }
                     self.cli_connected = payload.cli_connected;
 
                     if !self.cli_connected {
@@ -506,6 +509,7 @@ impl MobiMarketApp {
                     if let Some(items) = payload.monitored_items {
                         self.monitored_items = items;
                         if !self.has_monitored_item(&self.selected_item)
+                            && !self.is_favorite(&self.selected_item)
                             && !self.monitored_items.is_empty()
                         {
                             self.selected_item = self.monitored_items[0].clone();
@@ -1476,9 +1480,9 @@ impl MobiMarketApp {
     /// 현재 선택된 그룹의 아이템 목록 반환
     fn get_group_items(&self, group: ItemGroup) -> Vec<String> {
         let mut items = self.all_group_items(group);
-        // 찜은 사용자가 고른 것이므로 사라졌어도 남긴다
+        // 찜과 직접 추가한 품목은 사용자가 고른 것이므로 사라졌어도 남긴다 (남아야 직접 뺄 수 있다)
         if group != ItemGroup::Favorites {
-            items.retain(|name| !self.delisted.contains(strip_zz_suffix(name)));
+            items.retain(|name| !self.delisted.contains(strip_zz_suffix(name)) || self.user_added.contains(name));
         }
         items
     }
@@ -1836,8 +1840,8 @@ impl MobiMarketApp {
                     .show(ui, |ui| {
                         theme::icon_label(ui, "bulb", RichText::new("게임 내 활성화 방법").font(theme::semibold(13.0)).color(theme::AMBER));
                         ui.add_space(4.0);
-                        ui.label("1. 게임 화면 우측 상단 메뉴 또는 ESC 키 -> [환경설정]");
-                        ui.label("2. 좌측 메뉴 [기타] 또는 [AI 제어] 탭 클릭");
+                        ui.label("1. 게임 화면 우측 상단 메뉴 또는 ESC 키 -> [환경설정] -> [게임]");
+                        ui.label("2. [AI 제어] 항목 찾기");
                         ui.label("3. [마비노기 모바일 AI 커넥터] 스위치를 켬(ON)으로 설정");
                         ui.add_space(6.0);
                         ui.label(
@@ -1891,10 +1895,13 @@ impl MobiMarketApp {
             ui.add_enabled(false, theme::primary_button(&ctx, "basket", "최저가 수집 중..."));
         } else if ui.add(theme::primary_button(&ctx, "basket", "최저가 지금 수집")).clicked() {
             if !self.cli_connected {
+                // 게임을 나중에 켰을 수 있으니 연결부터 다시 확인한다. 연결되면 안내창은 저절로 닫힌다
                 self.show_ai_connector_popup = true;
-            } else {
-                self.collector.request_immediate_run();
+                self.ai_connector_retry_failed = false;
+                self.is_retrying_connector = true;
+                self.trigger_refresh(true);
             }
+            self.collector.request_immediate_run();
         }
 
         let (label, tip) = if self.is_owner_pc.load(Ordering::Relaxed) {
@@ -2403,6 +2410,10 @@ impl MobiMarketApp {
             let rect = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, text, small.clone(), color);
             let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() - 10.0, y), egui::vec2(13.0, 13.0));
             theme::icon(ui.ctx(), icon, 13.0).paint_at(ui, icon_rect);
+            if icon == "box" {
+                ui.interact(rect.union(icon_rect), ui.id().with("quantity_header"), egui::Sense::hover())
+                    .on_hover_text("가장 싼 3단계 가격에 나와 있는 개수입니다. 그보다 비싼 매물은 게임이 알려 주지 않습니다.");
+            }
         }
 
         let mut item_to_remove: Option<String> = None;
@@ -4758,11 +4769,14 @@ fn marquee(ui: &mut egui::Ui, id: &str, cells: &[TickerCell], offset: &mut f32) 
     clicked
 }
 
-/// 기준 시각의 가격과 지금 가격. 기준 시각 전에 기록이 없으면 비교할 수 없어 None (cutoff가 없으면 첫 기록 기준)
+/// 기준 시각의 가격과 지금 가격. 기준 시각 전이나 뒤에 기록이 없으면 비교할 수 없어 None (cutoff가 없으면 첫 기록 기준)
 fn price_change(snaps: &[SnapshotRecord], cutoff: Option<&str>) -> Option<(i64, i64)> {
     let from = match cutoff {
         Some(cutoff) => {
             let before = snaps.partition_point(|s| s.scraped_at.as_str() <= cutoff);
+            if before == snaps.len() {
+                return None; // 기간 안에 새 기록이 없으면 변동을 알 수 없다 (0%로 세면 지수가 100으로 쏠린다)
+            }
             &snaps[before.checked_sub(1)?]
         }
         None => snaps.first()?,
@@ -5125,6 +5139,7 @@ mod tests {
         assert_eq!(price_change(&snaps, Some("04")), Some((200, 50)), "기준 시각 직전 가격");
         assert_eq!(price_change(&snaps, None), Some((100, 50)));
         assert_eq!(price_change(&snaps, Some("00")), None, "기준 시각 전 기록 없음");
+        assert_eq!(price_change(&snaps, Some("99")), None, "기준 시각 뒤 기록 없음");
         assert_eq!(price_change(&[], None), None);
 
         // 두 배와 절반이 만나면 제자리

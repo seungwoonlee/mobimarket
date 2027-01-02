@@ -56,7 +56,8 @@ struct LocalShared {
     snapshots: Vec<(String, serde_json::Value)>, // (수집 시각, 공유 JSON 형식의 행)
     quantities: Vec<(String, String, i64)>,
     recipes: Vec<(String, serde_json::Value)>,
-    user_added: HashSet<String>,
+    /// 누구에게나 보이는 품목 (ZZ를 뗀 이름). 여기 없는 이름은 개인 품목으로 보고 올리지 않는다
+    public_names: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,7 +88,7 @@ pub struct Database {
     conn: Arc<Mutex<Connection>>,
 }
 
-/// `build_shared_upload`의 판단과 병합. 서버에 있던 기록은 하나도 지우지 않는다
+/// `build_shared_upload`의 판단과 병합. 서버에 있던 시세와 레시피는 지우지 않고, 매물수량은 품목별 최신 값만 둔다
 fn merge_into_server(
     server_json: &str,
     local: LocalShared,
@@ -109,13 +110,7 @@ fn merge_into_server(
         server.snapshots.iter().map(|row| (text(&row[0]), text(&row[6]))).collect();
     let server_latest = known.iter().map(|(_, at)| at.clone()).max().unwrap_or_default();
 
-    // 직접 추가한 품목은 올리지 않는다. 앱이 누구에게나 기본으로 보여주는 품목은 개인 정보가 아니므로 올린다
-    let is_private = |name: &str| {
-        let base = strip_zz_suffix(name);
-        local.user_added.contains(base)
-            && !crate::config::DEFAULT_MONITORED_NAMES.contains(&base)
-            && !crate::config::GROUP_MATERIALS.contains(&base)
-    };
+    let is_private = |name: &str| !local.public_names.contains(strip_zz_suffix(name));
 
     let mut new_snapshots = Vec::new();
     let mut local_latest = String::new();
@@ -229,6 +224,12 @@ impl Database {
             CREATE TABLE IF NOT EXISTS last_collection (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 unix_secs INTEGER NOT NULL
+            );
+
+            -- 8. 이미 합친 내장 자료의 크기 (한 행). 새 버전에 새 자료가 들어 있을 때만 다시 합친다
+            CREATE TABLE IF NOT EXISTS bundled_seed (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                size INTEGER NOT NULL
             );
             "#,
         )?;
@@ -581,6 +582,14 @@ impl Database {
                     "#,
                 )?;
 
+                // 마지막 수집에서 없던 품목도 그 뒤의 시세를 받았다면 거래소에 다시 나온 것이다
+                let last_collection: Option<String> = tx.query_row(
+                    "SELECT MAX(datetime(unix_secs, 'unixepoch', 'localtime')) FROM last_collection",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let mut stmt_back = tx.prepare_cached("DELETE FROM delisted_items WHERE item_name = ?1")?;
+
                 for BundledSnapshot(
                     item_name,
                     rarity,
@@ -593,6 +602,9 @@ impl Database {
                 {
                     let key = (item_name.clone(), scraped_at.clone());
                     if existing_keys.insert(key) {
+                        if last_collection.as_ref().is_some_and(|last| scraped_at > last) {
+                            stmt_back.execute(params![strip_zz_suffix(item_name)])?;
+                        }
                         inserted_snapshots += stmt_snap.execute(params![
                             item_name,
                             rarity,
@@ -1145,9 +1157,25 @@ impl Database {
         .await
     }
 
-    /// 실행 파일에 든 매물수량을 기본값으로 불러온다
-    pub async fn merge_bundled_quantities(&self) -> Result<usize> {
-        self.merge_quantities_json(BUNDLED_SEED_JSON).await
+    /// 실행 파일에 든 최신 시세와 매물수량을 내 기록에 합친다. 이미 쓰던 DB에도 새 버전의 자료가 들어가며,
+    /// 같은 자료는 한 번만 합친다
+    pub async fn merge_bundled(&self) -> Result<(usize, usize)> {
+        let size = BUNDLED_SEED_JSON.len() as i64;
+        let done: bool = self
+            .with_conn(move |conn| {
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM bundled_seed WHERE size = ?1)", params![size], |r| r.get(0))
+            })
+            .await?;
+        if done {
+            return Ok((0, 0));
+        }
+        let (_, snapshots) = self.merge_shared_json(BUNDLED_SEED_JSON).await?;
+        let quantities = self.merge_quantities_json(BUNDLED_SEED_JSON).await?;
+        self.with_conn(move |conn| {
+            conn.execute("INSERT OR REPLACE INTO bundled_seed (id, size) VALUES (1, ?1)", params![size])
+        })
+        .await?;
+        Ok((snapshots, quantities))
     }
 
     /// 내장·공유 JSON의 매물수량을 로컬 기록에 합친다. 같은 시각의 기록은 덮어쓰지 않는다
@@ -1198,6 +1226,7 @@ impl Database {
                 .prepare("SELECT item_name, MAX(recorded_at), quantity FROM item_quantities GROUP BY item_name")?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<_>>()?;
+            let mut recipe_names = Vec::new();
             let recipes = conn
                 .prepare(
                     "SELECT display_name, produced_per_craft, success_rate, critical_success_rate, ingredients_json
@@ -1209,6 +1238,8 @@ impl Database {
                     let mut ingredients: Vec<crate::cli::CraftIngredient> =
                         serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
                     ingredients.iter_mut().for_each(|i| i.owned = 0);
+                    recipe_names.push(name.clone());
+                    recipe_names.extend(ingredients.iter().map(|i| i.display_name.clone()));
                     let row = serde_json::json!({
                         "display_name": name,
                         "produced_per_craft": r.get::<_, i64>(1)?,
@@ -1219,12 +1250,16 @@ impl Database {
                     Ok((name, row))
                 })?
                 .collect::<Result<_>>()?;
-            let user_added = conn
-                .prepare("SELECT item_name FROM monitored_items WHERE group_name = '사용자 추가'")?
+            // 직접 추가했다가 뺀 품목은 표시가 남지 않으므로, 막을 이름이 아니라 올려도 되는 이름을 모은다
+            let mut public_names: HashSet<String> = conn
+                .prepare("SELECT item_name FROM monitored_items WHERE group_name <> '사용자 추가'")?
                 .query_map([], |r| r.get::<_, String>(0))?
-                .map(|name| name.map(|n| strip_zz_suffix(&n).to_string()))
                 .collect::<Result<_>>()?;
-            Ok(LocalShared { snapshots, quantities, recipes, user_added })
+            public_names.extend(recipe_names);
+            public_names.extend(crate::config::DEFAULT_MONITORED_NAMES.iter().map(|n| n.to_string()));
+            public_names.extend(crate::config::GROUP_MATERIALS.iter().map(|n| n.to_string()));
+            let public_names = public_names.iter().map(|n| strip_zz_suffix(n).to_string()).collect();
+            Ok(LocalShared { snapshots, quantities, recipes, public_names })
         });
         merge_into_server(server_json, local.await?, stale_before)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
