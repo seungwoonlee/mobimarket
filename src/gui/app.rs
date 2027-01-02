@@ -191,6 +191,9 @@ impl ItemGroup {
     }
 }
 
+/// 제작 계산기의 분류 버튼 (시세 탭과 같은 순서)
+const CRAFT_GRADES: [&str; 5] = ["전체", "잔영", "서리", "해연", "혹한"];
+
 pub struct MobiMarketApp {
     cli: Arc<CliClient>,
     db: Database,
@@ -230,7 +233,7 @@ pub struct MobiMarketApp {
     all_compare_seq: u64,
     is_calculating_all: bool,
     job_only_filter: bool,
-    craft_grade_filter: String, // "전체", "해연", "잔영"
+    craft_grade_filter: String, // CRAFT_GRADES 중 하나
     craft_slot_filter: Option<EquipmentSlot>, // None(전체), Weapon(무기), Armor(방어구), Accessory(장신구)
     craft_search_query: String,
     selected_recipe: Option<RecipeRecord>,
@@ -3010,12 +3013,12 @@ impl MobiMarketApp {
 
                 ui.add_space(4.0);
 
-                // 2. 분류 필터 ([전체], [해연], [잔영])
+                // 2. 분류 필터 (전체 + 장비 시리즈)
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("분류:").size(11.0).color(theme::MUTE));
-                    for cat in &["전체", "해연", "잔영"] {
+                    for cat in CRAFT_GRADES {
                         if ui
-                            .selectable_label(self.craft_grade_filter == *cat, *cat)
+                            .selectable_label(self.craft_grade_filter == cat, cat)
                             .clicked()
                         {
                             self.craft_grade_filter = cat.to_string();
@@ -3500,8 +3503,8 @@ impl MobiMarketApp {
             ui.separator();
 
             ui.label(RichText::new("분류:").size(11.0).color(theme::MUTE));
-            for cat in &["전체", "해연", "잔영"] {
-                if ui.selectable_label(self.craft_grade_filter == *cat, *cat).clicked() {
+            for cat in CRAFT_GRADES {
+                if ui.selectable_label(self.craft_grade_filter == cat, cat).clicked() {
                     self.craft_grade_filter = cat.to_string();
                 }
             }
@@ -3526,6 +3529,10 @@ impl MobiMarketApp {
             ui.add(egui::TextEdit::singleline(&mut self.craft_search_query).desired_width(120.0));
             ui.separator();
 
+            // 좁은 창에서 제작 횟수 버튼이 두 줄로 갈라지지 않게 통째로 다음 줄로 내린다
+            if ui.available_size_before_wrap().x < 250.0 {
+                ui.end_row();
+            }
             if ui.button(" - ").clicked() {
                 self.craft_quantity = (self.craft_quantity - 1).max(1);
                 self.recalculate_cost();
@@ -5306,6 +5313,7 @@ mod tests {
         assert_eq!(severe, vec!["혹한의 갑옷 상의".to_string()]);
 
         assert_eq!(ItemGroup::Bags.label(), "컬렉션");
+        assert_eq!(CRAFT_GRADES[1..], *crate::config::SERIES_EQUIPMENT_KEYWORDS);
         assert_eq!(ItemGroup::Remnant.label(), "잔영");
         assert_eq!(ItemGroup::Frost.label(), "서리");
         assert_eq!(ItemGroup::Abyss.label(), "해연");
