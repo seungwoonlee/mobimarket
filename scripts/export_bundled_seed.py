@@ -145,15 +145,24 @@ def export_bundled_seed(source_db: Path | None = None, output_json: Path = OUTPU
                 ]
             )
 
+        # 4. 품목별 최신 매물수량 ('사용자 추가' 제외, 이름은 ZZ를 뗀 상태로 저장돼 있음)
+        quantities = []
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='item_quantities'")
+        if cur.fetchone():
+            cur.execute("SELECT item_name, MAX(recorded_at), quantity FROM item_quantities GROUP BY item_name")
+            quantities = [list(row) for row in cur.fetchall() if strip_zz(row[0]) not in excluded_bases]
+
     payload = {
         "recipes": recipes,
         "snapshots": snapshots,
+        "quantities": quantities,
     }
     _atomic_write_json(output_json, payload)
 
     size_kb = output_json.stat().st_size / 1024.0
     print(
-        f"[OK] {len(recipes)}개 레시피(Owned=0 정제), {len(snapshots)}개 시세 스냅샷 -> "
+        f"[OK] {len(recipes)}개 레시피(Owned=0 정제), {len(snapshots)}개 시세 스냅샷, "
+        f"{len(quantities)}개 매물수량 -> "
         f"{output_json} ({size_kb:.1f} KB)"
     )
 

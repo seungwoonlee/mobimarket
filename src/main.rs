@@ -45,24 +45,18 @@ fn main() -> Result<(), eframe::Error> {
             warn!("내장 초기 데이터 적재 중 오류 (무시하고 계속 진행): {}", e);
         }
     }
+    if let Err(e) = rt.block_on(db.merge_bundled_quantities()) {
+        warn!("내장 매물수량 적재 실패 (무시하고 계속 진행): {}", e);
+    }
 
-    // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 600초 = 10분)
+    // 3. CLI 클라이언트 및 수집기 초기화 (기본 주기: 30분)
     let cli = Arc::new(CliClient::new());
     let collector = Collector::new(cli.clone(), db.clone(), DEFAULT_COLLECT_INTERVAL_SECS);
 
-    // 4. 백그라운드 수집 루프 시작 (1초 카운트다운 반응형)
+    // 4. 백그라운드 수집 루프 시작 (지난 수집 뒤 주기가 지났으면 바로 수집)
     collector.clone().start_background_loop();
 
-    // 5. 기동 즉시 초기 시세 및 레시피 1회 수집 시도 (비동기 spawn)
-    let init_collector = collector.clone();
-    rt.spawn(async move {
-        info!("초기 마켓 최저가 시세 및 레시피 수집 시작...");
-        if let Err(e) = init_collector.run_once().await {
-            info!("초기 시세 수집 건너뜀 (게임 미실행 상태): {}", e);
-        }
-    });
-
-    // 6. eframe 네이티브 윈도우 창 옵션 설정 (1280x720 기본 해상도, 불필요한 설정 파일 저장 방지)
+    // 5. eframe 네이티브 윈도우 창 옵션 설정 (1280x720 기본 해상도, 불필요한 설정 파일 저장 방지)
     let window_title = format!("MobiMarket {} - 마비노기 모바일 마켓 시세 & 제작 계산기", APP_VERSION);
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -73,7 +67,7 @@ fn main() -> Result<(), eframe::Error> {
         ..Default::default()
     };
 
-    // 7. GUI 앱 실행 (메인 스레드 점유)
+    // 6. GUI 앱 실행 (메인 스레드 점유)
     let app_cli = cli.clone();
     let app_db = db.clone();
     let app_collector = collector.clone();

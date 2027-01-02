@@ -204,12 +204,17 @@ impl Collector {
 
         info!("총 {}개 품목 최저가 시세 수집 시작...", names.len());
         let chunks: Vec<&[String]> = names.chunks(20).collect();
+        let mut all_collected = true;
+        let mut matched: HashSet<String> = already_collected.clone();
+        let mut unmatched: HashSet<String> = HashSet::new();
         for (idx, chunk) in chunks.iter().enumerate() {
             match self.cli.get_market_prices(chunk).await {
                 Ok(res) => {
                     if let Some(results) = res.results {
                         let mut snapshot_batch = Vec::new();
                         for q in results {
+                            let base = crate::config::strip_zz_suffix(&q.query).to_string();
+                            if q.matched { matched.insert(base) } else { unmatched.insert(base) };
                             for row in q.rows {
                                 if let Some(min_price) = row.min_unit_price {
                                     snapshot_batch.push((
@@ -230,10 +235,24 @@ impl Collector {
                 }
                 Err(e) => {
                     warn!("청크 시세 수집 실패: {}", e);
+                    all_collected = false;
                 }
             }
             if idx + 1 < chunks.len() {
                 sleep(Duration::from_millis(400)).await;
+            }
+        }
+
+        // ZZ가 붙은 이름과 아닌 이름 중 하나라도 있으면 거래소에 있는 품목이다
+        unmatched.retain(|name| !matched.contains(name));
+        if let Err(e) = self.db.update_delisted(unmatched.into_iter().collect(), matched.into_iter().collect()).await {
+            warn!("사라진 품목 저장 실패: {}", e);
+        }
+
+        // 일부라도 실패했으면 남기지 않아, 다음에 켤 때 바로 다시 수집한다
+        if all_collected {
+            if let Err(e) = self.db.set_last_collection(chrono::Local::now().timestamp()).await {
+                warn!("수집 시각 저장 실패: {}", e);
             }
         }
 
@@ -242,10 +261,16 @@ impl Collector {
         Ok(())
     }
 
-    /// 백그라운드 1초 카운트다운 반응형 루프
+    /// 백그라운드 1초 카운트다운 반응형 루프. 앱을 켜도 지난 수집에서 이어 세므로, 주기가 지났을 때만 바로 수집한다
     pub fn start_background_loop(self) {
         tokio::spawn(async move {
-            let mut elapsed: u64 = 0;
+            let last = self.db.get_last_collection().await.unwrap_or_else(|e| {
+                warn!("수집 시각 조회 실패: {}", e);
+                None
+            });
+            let interval = self.interval_secs.load(Ordering::Relaxed);
+            let mut elapsed = elapsed_since(last, chrono::Local::now().timestamp(), interval);
+            self.remaining_secs.store(interval - elapsed, Ordering::Relaxed);
             loop {
                 sleep(Duration::from_secs(1)).await;
                 elapsed += 1;
@@ -264,5 +289,24 @@ impl Collector {
                 }
             }
         });
+    }
+}
+
+/// 지난 수집 뒤 흐른 시간(최대 interval). 기록이 없거나 시계가 거꾸로 갔으면 바로 수집하도록 interval을 돌려준다
+fn elapsed_since(last: Option<i64>, now: i64, interval: u64) -> u64 {
+    last.and_then(|last| u64::try_from(now - last).ok())
+        .map_or(interval, |secs| secs.min(interval))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elapsed_since;
+
+    #[test]
+    fn startup_collection_runs_only_when_interval_has_passed() {
+        assert_eq!(elapsed_since(Some(1_000), 1_600, 1_800), 600, "10분 전 수집: 이어서 센다");
+        assert_eq!(elapsed_since(Some(1_000), 9_000, 1_800), 1_800, "주기가 지남: 바로 수집");
+        assert_eq!(elapsed_since(None, 9_000, 1_800), 1_800, "처음 실행: 바로 수집");
+        assert_eq!(elapsed_since(Some(9_000), 1_000, 1_800), 1_800, "시계가 거꾸로 감: 바로 수집");
     }
 }

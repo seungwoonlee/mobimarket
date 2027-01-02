@@ -192,9 +192,22 @@ class ExportScriptsTest(unittest.TestCase):
                     (3, "공개템", "희귀", 0, 1, 300, 1, "2026-12-01 02:00:00"),
                 ],
             )
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE item_quantities (item_name TEXT, recorded_at TEXT, quantity INTEGER)")
+            conn.executemany(
+                "INSERT INTO item_quantities VALUES (?, ?, ?)",
+                [
+                    ("공개템", "2026-12-02 00:00:00", 7),
+                    ("공개템", "2026-12-01 00:00:00", 50),
+                    ("비공개템", "2026-12-02 00:00:00", 9),
+                ],
+            )
+            conn.commit()
+            conn.close()
             export_bundled_seed.export_bundled_seed(source_db=db, output_json=out)
 
             payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(payload["quantities"], [["공개템", "2026-12-02 00:00:00", 7]])
             self.assertEqual([s[0] for s in payload["snapshots"]], ["공개템"])
             ings = json.loads(payload["recipes"][0]["ingredients_json"])
             self.assertEqual(ings[0]["Owned"], 0)

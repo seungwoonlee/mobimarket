@@ -2,6 +2,41 @@ use mobi_market::store::Database;
 use tempfile::tempdir;
 
 #[tokio::test]
+async fn quantities_are_kept_in_time_order_and_apart_from_shared_snapshots() {
+    let dir = tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test_qty.db")).expect("DB 생성 실패");
+    let before = db.get_all_snapshots_grouped(5000).await.unwrap().len();
+
+    db.add_quantity("시험품목ZZ", "2027-01-02 11:00:00", 20).await.unwrap();
+    db.add_quantity("시험품목", "2027-01-02 10:00:00", 10).await.unwrap();
+
+    let records = db.get_quantities().await.unwrap();
+    assert_eq!(
+        records["시험품목"],
+        [("2027-01-02 10:00:00".to_string(), 10), ("2027-01-02 11:00:00".to_string(), 20)]
+    );
+    assert_eq!(db.get_all_snapshots_grouped(5000).await.unwrap().len(), before);
+
+    // 공유 자료는 없는 시각만 더하고, 수량이 없는 예전 자료도 받아들인다
+    let shared = r#"{"quantities":[["시험품목","2027-01-02 11:00:00",99],["새품목","2027-01-01 00:00:00",5]]}"#;
+    assert_eq!(db.merge_quantities_json(shared).await.unwrap(), 1);
+    assert_eq!(db.merge_quantities_json(r#"{"recipes":[]}"#).await.unwrap(), 0);
+    let records = db.get_quantities().await.unwrap();
+    assert_eq!(records["시험품목"].last().unwrap().1, 20);
+    assert_eq!(records["새품목"], [("2027-01-01 00:00:00".to_string(), 5)]);
+}
+
+#[tokio::test]
+async fn last_collection_keeps_only_the_latest_time() {
+    let dir = tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test_last.db")).expect("DB 생성 실패");
+    assert_eq!(db.get_last_collection().await.unwrap(), None);
+    db.set_last_collection(100).await.unwrap();
+    db.set_last_collection(200).await.unwrap();
+    assert_eq!(db.get_last_collection().await.unwrap(), Some(200));
+}
+
+#[tokio::test]
 async fn test_favorites_crud_and_deduplication() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("test_fav.db");
