@@ -188,6 +188,13 @@ pub struct MarketPriceDetail {
     pub price_tiers: Vec<PriceTier>,
 }
 
+impl MarketPriceDetail {
+    /// 가장 싼 3단계까지의 매물수량 합계 (그보다 비싼 매물은 CLI가 알려 주지 않는다)
+    pub fn listed_quantity(&self) -> i64 {
+        self.price_tiers.iter().map(|t| t.count).sum()
+    }
+}
+
 /// get_altering_works 개별 작업 모델 (내부 필드 PascalCase)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AlteringWork {

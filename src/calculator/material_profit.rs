@@ -135,27 +135,27 @@ impl MaterialProfitCalculator {
         let (strategy_label, strategy_code) = match (profit_primary, profit_secondary) {
             (Some(p1), Some(p2)) => {
                 if p1 < 0 && p2 > 0 {
-                    ("⚠️ 직구매 적자 (자체 가공 필수)", 1)
+                    ("직구매 적자 (자체 가공 필수)", 1)
                 } else if p1 < 0 && p2 <= 0 {
-                    ("⚠️ 전 구간 적자 주의", 1)
+                    ("전 구간 적자 주의", 1)
                 } else if p2 >= HONEY_PROFIT_THRESHOLD {
-                    ("🔥 꿀벌이 (자체 가공 추천)", 3)
+                    ("꿀벌이 (자체 가공 추천)", 3)
                 } else if p1 == 0 && p2 > 0 {
-                    ("🔥 자체 가공 추천 (직구매 본전)", 3)
+                    ("자체 가공 추천 (직구매 본전)", 3)
                 } else if p1 > 0 {
-                    ("⚡ 간편 제작 (직구매도 흑자)", 2)
+                    ("간편 제작 (직구매도 흑자)", 2)
                 } else {
-                    ("⚠️ 적자 주의", 1)
+                    ("적자 주의", 1)
                 }
             }
             (Some(p1), None) => {
                 if p1 > 0 {
-                    ("⚡ 간편 제작 추천", 2)
+                    ("간편 제작 추천", 2)
                 } else {
-                    ("⚠️ 직구매 적자", 1)
+                    ("직구매 적자", 1)
                 }
             }
-            _ => ("⚪ 시세 대기 중", 0),
+            _ => ("시세 대기 중", 0),
         };
 
         MaterialProfitRow {

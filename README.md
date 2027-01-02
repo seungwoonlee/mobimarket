@@ -1,192 +1,169 @@
-<div align="center">
+<p align="center"><img src="docs/images/hero.png" width="920" alt="MobiMarket. 마비노기 모바일 거래소 시세와 제작 계산기. 살까, 만들까, 지금 팔까. 거래소 시세를 모아 대신 계산해 줍니다."></p>
 
-# 🐱 MobiMarket (모비마켓)
-### "마비노기 모바일에서 돈 버는 똑똑한 장사 비서!" 💰✨
+<p align="center">
+  <a href="https://github.com/seungwoonlee/mobimarket/releases/latest/download/mobi_market.exe"><img src="docs/images/download.png" width="270" alt="실행 파일 받기 (Windows)"></a><br>
+  <sub>설치 없이 파일 하나로 켭니다 · <a href="https://github.com/seungwoonlee/mobimarket/releases/latest">최신 버전 안내</a></sub>
+</p>
 
-**거래소에서 손해 보지 않고 똑똑하게 골드를 모으는 가장 쉬운 방법!**  
-*초등학생도 5초 만에 이해할 수 있을 만큼 쉽고 편리한 나만의 시세 & 제작 계산기예요.*
-
-<br/>
-
-[![최신 버전](https://img.shields.io/badge/Release-v1.3.8_최신버전-success?style=for-the-badge&logo=github)](https://github.com/seungwoonlee/mobimarket/releases/tag/v1.3.8)
-[![다운로드 파일](https://img.shields.io/badge/무설치-단일_실행_파일-blue?style=for-the-badge&logo=windows)](https://github.com/seungwoonlee/mobimarket/releases/download/v1.3.8/mobi_market.exe)
-[![초고속 엔진](https://img.shields.io/badge/Engine-Rust_초고속_가벼움-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![라이선스](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-
-<br/>
-
-<a href="https://github.com/seungwoonlee/mobimarket/releases/download/v1.3.8/mobi_market.exe">
-  <img src="https://img.shields.io/badge/👉_지금_바로_최신버전_다운로드_(mobi__market.exe)-%23E0443E?style=for-the-badge&logo=windows&logoColor=white" height="45" alt="다운로드 버튼"/>
-</a>
-
-<br/><br/>
-
-</div>
+<p align="center">
+  <a href="#한눈에-보기">한눈에 보기</a> &nbsp;·&nbsp;
+  <a href="#게임-설정">게임 설정</a> &nbsp;·&nbsp;
+  <a href="#받아서-켜기">받아서 켜기</a> &nbsp;·&nbsp;
+  <a href="#화면-보는-법">화면 보는 법</a> &nbsp;·&nbsp;
+  <a href="#안-될-때">안 될 때</a> &nbsp;·&nbsp;
+  <a href="#알아-둘-것">알아 둘 것</a> &nbsp;·&nbsp;
+  <a href="#개발자-안내">개발자 안내</a>
+</p>
 
 ---
 
-## 🌟 모비마켓이 뭐예요? (ELI5 - 3초 요약!)
+## 한눈에 보기
 
-> **"직접 만들어서 팔면 돈이 될까? 아니면 그냥 거래소에서 사는 게 쌀까?"** 🤔💭  
-> 모비마켓은 이 고민을 **1초 만에 척척 풀어주는 마법 계산기**예요!  
-> 복잡한 암기나 계산기 두드릴 필요 없이, 컴퓨터 주식 화면처럼 멋지게 시세를 알려줘요.
-
-<br/>
-
-<table width="100%">
+<table>
   <tr>
-    <td width="25%" align="center" valign="top">
-      <h3>📈 1. 시세 주식창</h3>
-      <p><b>"어제보다 쌀까? 비쌀까?"</b></p>
-      <p align="left">
-        증권사 주식 프로그램처럼 줄 맞춰서 <b>현재 최저가, 7일 최저가/최고가</b>를 한눈에 보여줘요. 긴 아이템 이름도 깔끔하게 쏙 들어가요!
-      </p>
-    </td>
-    <td width="25%" align="center" valign="top">
-      <h3>🔨 2. 뚝딱 제작 계산기</h3>
-      <p><b>"만들까? 살까? 이득일까?"</b></p>
-      <p align="left">
-        완제품 가격과 재료비 가격을 비교해서 <b>"직접 만들면 몇 데카 이득!"</b>이라고 딱 짚어줘요. 내 가방/창고 재료는 알아서 쏙 빼고 계산해 줘요!
-      </p>
-    </td>
-    <td width="25%" align="center" valign="top">
-      <h3>⭐ 3. 관심장비 찜 플래너</h3>
-      <p><b>"풀세트 맞추려면 얼마 들까?"</b></p>
-      <p align="left">
-        사고 싶은 장비 옆의 <b>☆ 버튼만 콕 누르면 찜 목록에 쏙!</b> 풀세트 맞추는 데 필요한 <b>총 데카 견적과 최저가 바닥권 도달 여부</b>를 계산해 줘요!
-      </p>
-    </td>
-    <td width="25%" align="center" valign="top">
-      <h3>💰 4. 가공재료 데카벌이</h3>
-      <p><b>"무엇을 가공해 팔아야 돈 될까?"</b></p>
-      <p align="left">
-        잔영/해연에 많이 쓰이는 <b>백금강괴, 특급옷감, 특급가죽</b> 등을 제작해 팔 때의 <b>수수료 차감 순마진과 시간당 데카벌이(시급)</b>를 계산해 줘요!
-      </p>
-    </td>
+    <td width="25%" valign="top"><img src="docs/images/icon-tag.png" width="40" alt=""><br><b>시세를 봅니다</b><br>지금 최저가와 기간 최저·최고가, 매물수량을 한 줄에 보여 줍니다.</td>
+    <td width="25%" valign="top"><img src="docs/images/icon-hammer.png" width="40" alt=""><br><b>만들지 정합니다</b><br>사는 값과 만드는 값을 비교해 싼 쪽을 알려 줍니다.</td>
+    <td width="25%" valign="top"><img src="docs/images/icon-star.png" width="40" alt=""><br><b>장비를 찜합니다</b><br>찜한 장비를 모두 사면 얼마인지 더해 줍니다.</td>
+    <td width="25%" valign="top"><img src="docs/images/icon-coin.png" width="40" alt=""><br><b>데카를 법니다</b><br>어떤 재료를 가공해 팔면 남는지 순서대로 보여 줍니다.</td>
   </tr>
 </table>
 
-<br/>
+**준비물:** 마비노기 모바일이 깔린 Windows 10 또는 11 PC(64비트). 그것뿐입니다.
 
----
+## 게임 설정
 
-## 🚀 어떻게 쓰나요? (초간단 3단계 시작법!)
+MobiMarket은 게임의 **마비노기 모바일 AI 커넥터**로 거래소 시세를 읽습니다. 이것이 꺼져 있으면 시세를 새로 가져올 수 없습니다.
 
-별도의 설치 프로그램이 필요 없어요! 그냥 파일 하나만 다운받아서 켜면 끝나요. 🎈
+1. PC에서 마비노기 모바일에 접속하고 **환경설정 → 게임**으로 들어갑니다.
+2. **AI 제어**에 있는 **마비노기 모바일 AI 커넥터**를 켭니다.
 
-<table width="100%">
-  <tr>
-    <td align="center" width="33%">
-      <p><b>1단계 : 다운로드</b></p>
-      <p>위의 <b>[다운로드]</b> 버튼을 눌러 <code>mobi_market.exe</code> 파일 하나만 컴퓨터에 받아요.</p>
-    </td>
-    <td align="center" width="33%">
-      <p><b>2단계 : 게임에서 스위치 켜기</b></p>
-      <p>마비노기 모바일 [환경설정] ➡️ [AI 제어] 탭에서 <b>[마비노기 모바일 AI 커넥터]</b>를 <b>ON(켬)</b>으로 켜요.</p>
-    </td>
-    <td align="center" width="33%">
-      <p><b>3단계 : 모비마켓 실행!</b></p>
-      <p>다운받은 <code>mobi_market.exe</code>를 더블 클릭하면 거래소 시세가 쫘르륵 나타나요! 💎</p>
-    </td>
-  </tr>
-</table>
+> [!NOTE]
+> 일주일 동안 쓰지 않으면 저절로 꺼집니다. 오랜만에 켰는데 시세가 그대로라면 이 설정부터 확인해 주세요.
 
-<br/>
+## 받아서 켜기
 
----
+1. **파일을 받습니다.** 위의 노란 단추를 누르면 `mobi_market.exe`를 받습니다.
+2. **새 폴더에 넣습니다.** 시세 기록이 실행 파일 옆에 `mobi_market.db`로 저장됩니다. 옮길 때는 두 파일을 함께 옮겨 주세요.
+3. **두 번 눌러 켭니다.** 위쪽에 **CLI 연동됨**이 보이면 준비가 끝난 것입니다.
 
-## ❓ 자주 묻는 질문 (초보자 안심 Q&A)
+> [!TIP]
+> 처음 보는 프로그램이라는 파란 경고가 나올 수 있습니다. 이 저장소에서 받은 파일이 맞을 때만 **추가 정보 → 실행**을 누르세요.
+
+처음 켜면 배포할 때까지 모은 시세가 이미 들어 있습니다. 새 버전이 나오면 `mobi_market.exe`만 바꿔 넣으면 됩니다. 이름이 같으면 기록과 찜이 그대로 이어집니다.
+
+## 화면 보는 법
+
+### <img src="docs/images/icon-tag.png" width="24" alt=""> 주요 아이템 시세
+
+<img src="docs/images/market.png" alt="시세 탭. 위에는 MOSPI 지수와 급등·급락 전광판, 왼쪽에는 품목 목록, 오른쪽에는 시세 그래프와 호가 상세가 있다.">
+
+| 보이는 것 | 뜻 |
+|---|---|
+| **MOSPI** | 주요 품목 시세를 하나로 묶은 지수입니다. 100보다 크면 기간 시작보다 오른 것입니다. |
+| **급등 · 급락** | 기간 동안 많이 오르고 내린 품목이 전광판처럼 흐릅니다. |
+| **매물수량** | 가장 싼 3단계 가격에 나와 있는 개수입니다. 전체 매물이나 거래량이 아닙니다. |
+| **호가 상세** | 품목을 누르면 가격대별로 몇 개가 나와 있는지 바로 보여 줍니다. |
+
+시세는 30분마다 저절로 가져옵니다. 위쪽 **주기**에서 바꿀 수 있고, **최저가 지금 수집**을 누르면 바로 가져옵니다. **서버 시세 받기**를 누르면 공유된 시세와 매물수량을 받아 내 기록에 합칩니다.
+
+### <img src="docs/images/icon-hammer.png" width="24" alt=""> 제작 아이템 계산기
+
+<img src="docs/images/craft.png" alt="제작 계산기 탭. 완제품 가격, 재료를 모두 사는 값, 부족한 재료만 사는 값을 나란히 비교한다.">
+
+장비를 고르면 완제품 가격과 제작비를 나란히 놓고 어느 쪽이 싼지 알려 줍니다. 가방과 창고에 있는 재료는 빼고 계산하며, 성공률도 함께 따집니다.
+
+### <img src="docs/images/icon-star.png" width="24" alt=""> 내 찜 & 스펙업 견적
+
+<img src="docs/images/favorites.png" alt="찜 탭. 찜한 장비의 총 견적과 품목별 현재가, 최근 7일 가격 범위, 시세 상태를 보여 준다.">
+
+목록에서 별을 누르면 여기에 모입니다. 모두 사는 데 드는 값과, 지금이 최근 7일 중 싼 때인지 비싼 때인지 보여 줍니다.
+
+### <img src="docs/images/icon-coin.png" width="24" alt=""> 제작재료 데카벌이
+
+<img src="docs/images/profit.png" alt="데카벌이 탭. 가공 재료별로 수수료를 뺀 순이익과 추천 제작 방법을 보여 준다.">
+
+판매 수수료 10%를 뺀 순이익입니다. 재료를 사서 만드는 방법과 재료부터 직접 가공하는 방법을 나눠 보여 주니, 팔수록 손해인 품목을 미리 거를 수 있습니다.
+
+<sub>그림 속 가격과 수량, 찜 목록은 모두 예시입니다.</sub>
+
+## 안 될 때
 
 <details>
-<summary><b>🛡️ Q. 불법 프로그램인가요? 게임 계정이 정지당하진 않나요?</b></summary>
-<br/>
-<blockquote>
-<b>전혀 걱정하지 마세요! 100% 안전합니다.</b><br/>
-모비마켓은 게임 파일을 변조하거나 메모리를 조작하는 불법 핵 프로그램이 아니에요.<br/>
-마비노기 모바일 게임 내에 넥슨 공식으로 들어있는 <b>[마비노기 모바일 AI 커넥터]</b> 기능을 통해 합법적으로 장부 시세와 내 인벤토리를 확인하는 <b>안전한 계산기 프로그램</b>입니다.
-</blockquote>
+<summary><b>시세가 새로 안 들어와요</b></summary>
+
+1. 게임에 캐릭터로 접속해 있는지 봐 주세요. 게임을 나중에 켰다면 2분 안에 저절로 연결됩니다.
+2. **환경설정 → 게임 → AI 제어**에서 마비노기 모바일 AI 커넥터가 켜져 있는지 봐 주세요. 일주일 동안 쓰지 않으면 꺼집니다.
+3. **최저가 지금 수집**을 눌러 주세요.
+
 </details>
 
 <details>
-<summary><b>⚡ Q. 프로그램이 무겁거나 게임이 렉 걸리지 않나요?</b></summary>
-<br/>
-<blockquote>
-<b>깃털처럼 가볍고 빨라요!</b><br/>
-모비마켓은 가장 빠른 프로그래밍 언어인 <b>Rust(러스트)</b>로 만들어졌어요.<br/>
-컴퓨터 메모리를 거의 쓰지 않고 CPU도 쉬엄쉬엄 일해서 게임 프레임에 아무런 영향을 주지 않아요.
-</blockquote>
+<summary><b>게임을 다른 곳에 설치했어요</b></summary>
+
+기본 위치는 `C:\Nexon\MabinogiMobile`입니다. 다른 곳이라면 Windows 환경 변수 `MOBIMARKET_CLI_PATH`에 `MabinogiMobile_CLI.exe`의 전체 경로를 적고 MobiMarket을 다시 켜 주세요.
+
 </details>
 
 <details>
-<summary><b>🔄 Q. 가격이 안 뜨거나 "시세없음"이라고 나오면 어떻게 해요?</b></summary>
-<br/>
-<blockquote>
-1. 게임 화면에서 [AI 커넥터]가 켜져 있는지 확인해 주세요.<br/>
-2. 모비마켓 오른쪽 위의 <b>[최저가 지금 수집]</b> 버튼을 콕 누르면 3초 만에 거래소의 최신 가격을 싹 긁어와요!
-</blockquote>
+<summary><b>매물수량이 비어 있어요</b></summary>
+
+아직 조회한 적이 없는 품목입니다. **서버 시세 받기**를 누르거나, 그 품목을 눌러 호가를 불러오면 채워집니다.
+
 </details>
 
 <details>
-<summary><b>🕒 Q. 수집 시간은 어떤 기준인가요?</b></summary>
-<br/>
-<blockquote>
-<b>대한민국 한국 표준시(KST)</b> 기준으로 정확하게 기록돼요!<br/>
-상단 헤더의 <code>다음 수집: 09분 41초 후</code> 안내를 통해 다음 자동 갱신까지 몇 분 남았는지 쉽게 알 수 있어요.
-</blockquote>
+<summary><b>있던 품목이 목록에서 사라졌어요</b></summary>
+
+시즌이 끝나는 등 거래소에서 없어진 품목은 목록에서 숨깁니다. 찜하거나 직접 추가한 품목은 숨기지 않습니다. 기록은 남아 있고, 거래소에 다시 나오면 돌아옵니다.
+
 </details>
 
 <details>
-<summary><b>⚠️ Q. [분석] 탭의 예측 가격이나 추천 액션을 100% 믿고 거래해도 되나요?</b></summary>
-<br/>
-<blockquote>
-<b>절대 맹신하지 마세요! 순수 재미와 호기심으로 만든 통계 참고용 시스템입니다.</b><br/>
-게임 내 시세는 패치, 유저들의 심리, 공급량에 따라 실시간으로 급변합니다. [분석] 탭의 지표는 과거 7일 데이터에 기반한 재미용 통계일 뿐이므로, 실제 데카를 사용하는 구매나 예약구매 결정은 반드시 본인의 판단에 따라 신중하게 결정해 주세요!
-</blockquote>
+<summary><b>시세를 가져올 때 게임이 잠깐 끊겨요</b></summary>
+
+게임에서 시세를 읽는 순간 화면이 잠깐 멈칫할 수 있습니다. **주기**를 길게 바꾸면 줄어듭니다.
+
 </details>
 
-<br/>
+<details>
+<summary><b>그만 쓰고 싶어요</b></summary>
 
----
+`mobi_market.exe`와 `mobi_market.db`를 지우면 됩니다. 설치한 것이 없어 따로 제거할 것도 없습니다.
+
+</details>
+
+## 알아 둘 것
+
+- **게임을 대신 조작하지 않습니다.** 게임이 제공하는 AI 커넥터로 시세와 내 캐릭터 정보(서버, 레벨, 직업), 가방, 창고, 보유 데카, 제작 목록과 가공 대기열을 읽기만 합니다. 인게임 즐겨찾기는 동기화 단추를 눌렀을 때만 읽습니다. 메모리를 읽거나 게임 파일을 바꾸지 않습니다.
+- **찜과 캐릭터, 가방 정보는 내 PC에만 있습니다.** 서버로 보내지 않습니다.
+- **결정은 직접 해 주세요.** 시세는 패치와 매물에 따라 금방 바뀝니다. 계산 결과는 참고용입니다.
+- 넥슨과 관계없는 개인 프로젝트입니다.
+
+## 개발자 안내
 
 <details>
-<summary><b>🛠️ 개발자 및 고급 사용자 안내 (클릭하여 펼치기)</b></summary>
+<summary><b>직접 빌드하기</b></summary>
 
-<br/>
+Rust 1.87 이상이 필요합니다.
 
-### 시스템 요구 사항
-- OS: Windows 10 / 11 (64-bit)
-- Rust 1.87+ (직접 소스 코드를 빌드할 경우)
-
-게임이 기본 경로(`C:\Nexon\MabinogiMobile`)가 아닌 곳에 설치되어 있으면 환경변수 `MOBIMARKET_CLI_PATH`에 `MabinogiMobile_CLI.exe`의 전체 경로를 지정하세요.
-
-### 로컬 빌드 방법
 ```powershell
-# 1. 저장소 복제
 git clone https://github.com/seungwoonlee/mobimarket.git
 cd mobimarket
-
-# 2. 단위/통합 테스트
 cargo test
-
-# 3. 배포용 단일 바이너리 빌드 (target/release/mobi_market.exe)
 cargo build --release
 ```
 
-### 아키텍처 및 기술 스택
-- **언어**: Rust 2021 Edition (Zero-Dependency 단일 실행 바이너리)
-- **UI 라이브러리**: `eframe` / `egui` (하드웨어 가속 즉시 모드 GUI)
-- **차트**: `egui_plot`
-- **로컬 스토리지**: `rusqlite` (SQLite3 WAL 모드, 자동 멱등성 마이그레이션 탑재)
-- **프로세스 통신**: Windows 로컬 파이프 인터페이스
-- **금융공학 엔진**: Rust 네이티브 볼린저 밴드(20, 2σ), 24시간 일중 수급 주기, 수수료 10% 차감 순마진 산출
+결과물은 `target/release/mobi_market.exe`입니다.
+
+| 부분 | 쓰는 것 |
+|---|---|
+| 화면 | `eframe` / `egui`, `egui_plot` |
+| 저장 | `rusqlite` (SQLite) |
+| 시세 읽기 | 게임에 들어 있는 `MabinogiMobile_CLI.exe` |
+| 공유 시세 | `data/bundled_seed.json` → GitHub Pages |
+
 </details>
 
-<br/>
+---
 
-<div align="center">
-
-**MobiMarket과 함께 마비노기 모바일에서 현명하고 즐거운 장사를 시작해 보세요! 🎈**
-
-Made with ❤️ by [seungwoonlee](https://github.com/seungwoonlee)
-
-</div>
+<p align="center"><sub>만든 사람 <a href="https://github.com/seungwoonlee">seungwoonlee</a></sub></p>

@@ -1,11 +1,16 @@
 use std::path::PathBuf;
 
 pub const CLI_PATH: &str = r"C:\Nexon\MabinogiMobile\MabinogiMobile_CLI.exe";
-pub const DEFAULT_COLLECT_INTERVAL_SECS: u64 = 600; // 기본 10분 (600초)
+pub const DEFAULT_COLLECT_INTERVAL_SECS: u64 = 1800; // 기본 30분
 pub const SHARED_MARKET_URL: &str =
     "https://seungwoonlee.github.io/mobimarket/shared_market.json";
+/// 공유 시세를 올리는 저장소와 파일
+pub const SHARED_REPO: &str = "seungwoonlee/mobimarket";
+pub const SHARED_FILE: &str = "data/bundled_seed.json";
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const MARKET_FEE_RATE: f64 = 0.10; // 거래소 판매 수수료 (10%)
+
+pub const DRAGON_SCALE: &str = "마력 깃든 용비늘";
 
 /// 5대 시세 비교 그룹 정의
 pub const GROUP_HIGH_VALUE: &[&str] = &[
