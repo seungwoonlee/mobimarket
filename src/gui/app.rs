@@ -299,7 +299,7 @@ pub struct MobiMarketApp {
     is_syncing_shared: bool,
     shared_sync_msg: Option<String>,
     shared_sync_open: bool,
-    /// 저장소 주인의 PC에서만 켜진다. 일반 사용자는 받기만 할 수 있다
+    /// 저장소 주인의 PC에서만 켜진다. 일반 사용자에게는 서버에 올리기와 매물수량 일괄 조회를 보이지 않는다
     is_owner_pc: std::sync::Arc<std::sync::atomic::AtomicBool>,
     shared_upload: Option<(crate::store::repository::SharedUpload, String)>,
     last_seen_collection_epoch: u64,
@@ -2331,7 +2331,8 @@ impl MobiMarketApp {
                         .size(12.0)
                         .color(theme::AMBER),
                 );
-            } else if ui
+            } else if self.is_owner_pc.load(Ordering::Relaxed) // 일반 사용자는 서버에 올라온 수량을 받아 쓴다
+                && ui
                 .add_enabled(self.cli_connected, theme::icon_button(ui.ctx(), "box", "매물수량 조회"))
                 .on_hover_text("지금 보이는 목록의 매물수량을 하나씩 조회합니다. 게임이 끊길 수 있어 누를 때만 조회합니다.")
                 .clicked()
